@@ -196,7 +196,7 @@ kafka:
       producer:
         retries: 3
     s3-event-routing:
-      topics: dev-upload-photo, dev-delete-photo, dev-upload-bricklink-catalog, dev-upload-bricklink-category, dev-upload-rebrickable-catalog, dev-upload-rebrickable-theme
+      topics: dev-upload-photo, dev-delete-photo, dev-upload-bricklink-catalog, dev-upload-bricklink-category, dev-upload-rebrickable-catalog, dev-upload-rebrickable-theme, dev-upload-lego-wooden-toys-catalog
       producer:
         retries: 3
         value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
@@ -251,6 +251,15 @@ kafka:
           spring-json-value-default-type: io.legohunter.ingress.common.kafka.event.ObjectUploadedEvent
       producer:
         retries: 3
+    # A capture file of LEGO's wooden toys catalog arriving in the uploads bucket (HOMELAB-165).
+    upload-lego-wooden-toys-catalog:
+      topic: dev-upload-lego-wooden-toys-catalog
+      consumer:
+        group-id: dev-upload-lego-wooden-toys-catalog-group
+        properties:
+          spring-json-value-default-type: io.legohunter.ingress.common.kafka.event.ObjectUploadedEvent
+      producer:
+        retries: 3
     photo-upload-entry:
       topic: dev-photo-upload-entry
       consumer:
@@ -277,5 +286,18 @@ kafka:
       topic: dev-rebrickable-theme-entry
       consumer:
         group-id: dev-rebrickable-theme-entry-group
+      producer:
+        retries: 3
+    # One message per entry of a wooden toys catalog capture, then one that ends the capture (HOMELAB-165).
+    # An entry's pictures are read from the bucket and written to MySQL while its message is handled, the
+    # largest over 40 MB, so one message is taken at a time and given time.
+    lego-wooden-toys-catalog-entry:
+      topic: dev-lego-wooden-toys-catalog-entry
+      consumer:
+        group-id: dev-lego-wooden-toys-catalog-entry-group
+        properties:
+          max-poll-records: 1
+          max-poll-interval-ms: 1800000
+          spring-json-value-default-type: io.legohunter.ingress.source.lego.woodentoys.load.WoodenToysCatalogEntryMessage
       producer:
         retries: 3

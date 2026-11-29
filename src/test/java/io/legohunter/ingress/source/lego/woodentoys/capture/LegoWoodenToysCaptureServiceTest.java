@@ -114,6 +114,7 @@ class LegoWoodenToysCaptureServiceTest {
         assertThat(ferry.sha256()).isEqualTo(sha256(bytes("ferry")));
         assertThat(ferry.alreadyHeld()).isFalse();
         assertThat(file.entries().get(2).pictures()).extracting(Picture::sortOrder).containsExactly(0, 1);
+        assertThat(file.entries()).extracting(Entry::picturesIncomplete).containsOnlyNulls();
         assertThat(bucket.objects.get(ferry.objectKey())).isEqualTo(bytes("ferry"));
     }
 
@@ -233,6 +234,8 @@ class LegoWoodenToysCaptureServiceTest {
                 .containsExactly(new LegoWoodenToysCaptureResult.SharedPicture("bltNewStock", "coming_soon.jpg", 2));
         assertThat(source.downloads).containsExactly(url("bltReal", "two.jpg"));
         assertThat(captureFile().entries().get(0).pictures()).isEmpty();
+        // Both entries list a picture that was left out, so the load must not take it for one LEGO removed.
+        assertThat(captureFile().entries()).extracting(Entry::picturesIncomplete).containsExactly(true, true);
     }
 
     @Test
@@ -262,6 +265,7 @@ class LegoWoodenToysCaptureServiceTest {
         List<Picture> train = captureFile().entries().get(2).pictures();
         assertThat(train).extracting(Picture::sourceAssetId).containsExactly("bltC");
         assertThat(train).extracting(Picture::sortOrder).containsExactly(0);
+        assertThat(captureFile().entries()).extracting(Entry::picturesIncomplete).containsExactly(null, null, true);
     }
 
     @Test

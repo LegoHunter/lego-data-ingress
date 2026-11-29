@@ -142,12 +142,14 @@ public class LegoWoodenToysCaptureService {
             Set<String> heldPictures = held.map(HeldEntry::legoPictureAssetIds).orElse(Set.of());
             List<Picture> pictures = new ArrayList<>();
             boolean pictureToCapture = false;
+            boolean pictureLeftOut = false;
             for (Picture picture : entry.pictures()) {
                 tally.picturesListed++;
                 if (stockIds.contains(picture.sourceAssetId())) {
                     tally.stockPicturesRefused++;
                 } else if (suspectIds.contains(picture.sourceAssetId())) {
                     // reported once, in suspectSharedPictures
+                    pictureLeftOut = true;
                 } else if (heldPictures.contains(picture.sourceAssetId())) {
                     tally.picturesAlreadyHeld++;
                     pictures.add(picture.held());
@@ -163,7 +165,8 @@ public class LegoWoodenToysCaptureService {
             if (held.isEmpty() || pictureToCapture || differs(entry, held.get(), pictures)) {
                 tally.entriesChanged++;
             }
-            planned.add(entry.withPictures(pictures));
+            Entry plannedEntry = entry.withPictures(pictures);
+            planned.add(pictureLeftOut ? plannedEntry.withPicturesIncomplete() : plannedEntry);
         }
 
         if (!tally.apply) {
@@ -181,6 +184,7 @@ public class LegoWoodenToysCaptureService {
         List<Entry> captured = new ArrayList<>();
         for (Entry entry : planned) {
             List<Picture> pictures = new ArrayList<>();
+            int problemsBefore = tally.pictureProblems.size();
             for (Picture picture : entry.pictures()) {
                 if (picture.alreadyHeld()) {
                     pictures.add(picture);
@@ -188,7 +192,10 @@ public class LegoWoodenToysCaptureService {
                     capturePicture(entry, picture, stockChecksums, tally).ifPresent(pictures::add);
                 }
             }
-            captured.add(entry.withPictures(renumbered(pictures)));
+            Entry capturedEntry = entry.withPictures(renumbered(pictures));
+            // A picture that could not be captured is left out; the entry says so, so the load keeps a stored copy.
+            captured.add(tally.pictureProblems.size() > problemsBefore
+                    ? capturedEntry.withPicturesIncomplete() : capturedEntry);
         }
 
         // The capture file last: its arrival starts the load.

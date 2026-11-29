@@ -276,6 +276,30 @@ class SpringProfileEnvironmentTest {
         assertThat(groups).hasSizeGreaterThan(10).allSatisfy(group -> assertThat(group).startsWith(env + "-").endsWith("-group"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"sandbox", "dev", "prod"})
+    void theWoodenToysCatalogLoadUsesItsTwoTopicsAndTakesOneEntryAtATime(String env) {
+        Properties effective = podConfiguration(env);
+        String upload = "kafka.topic-configuration.upload-lego-wooden-toys-catalog.";
+        String entry = "kafka.topic-configuration.lego-wooden-toys-catalog-entry.";
+
+        // The names HOMELAB-178 created in Redpanda. The consumer group ACLs are for <topic>-group.
+        assertThat(effective.getProperty(upload + "topic")).isEqualTo(env + "-upload-lego-wooden-toys-catalog");
+        assertThat(effective.getProperty(upload + "consumer.group-id"))
+                .isEqualTo(env + "-upload-lego-wooden-toys-catalog-group");
+        assertThat(effective.getProperty(entry + "topic")).isEqualTo(env + "-lego-wooden-toys-catalog-entry");
+        assertThat(effective.getProperty(entry + "consumer.group-id"))
+                .isEqualTo(env + "-lego-wooden-toys-catalog-entry-group");
+        assertThat(effective.getProperty("kafka.topic-configuration.s3-event-routing.topics").split(",\\s*"))
+                .contains(env + "-upload-lego-wooden-toys-catalog");
+        // The entry topic has a producer (the capture file listener) and a consumer that stores pictures.
+        assertThat(String.valueOf(effective.get(entry + "producer.retries"))).isEqualTo("3");
+        assertThat(String.valueOf(effective.get(entry + "consumer.properties.max-poll-records"))).isEqualTo("1");
+        assertThat(String.valueOf(effective.get(entry + "consumer.properties.max-poll-interval-ms"))).isEqualTo("1800000");
+        assertThat(effective.getProperty(entry + "consumer.properties.spring-json-value-default-type"))
+                .isEqualTo("io.legohunter.ingress.source.lego.woodentoys.load.WoodenToysCatalogEntryMessage");
+    }
+
     @Test
     void prodNeverNamesALowerEnvironmentResource() {
         Properties prod = podConfiguration("prod");

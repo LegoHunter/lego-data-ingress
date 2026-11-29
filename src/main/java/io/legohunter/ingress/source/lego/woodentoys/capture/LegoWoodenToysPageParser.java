@@ -102,7 +102,8 @@ public class LegoWoodenToysPageParser {
                 text(node, "english_comment"),
                 node.path("_version").canConvertToInt() ? node.path("_version").asInt() : null,
                 instant(node, "updated_at", uid),
-                pictures
+                pictures,
+                null
         );
     }
 
