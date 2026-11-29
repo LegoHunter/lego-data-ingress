@@ -51,7 +51,9 @@ import java.util.regex.Pattern;
  *       picture's size and must fit the server's {@code max_allowed_packet}; one that does not is rejected.</li>
  *   <li>A stored picture from lego.com that the entry no longer lists is removed, unless the capture says it could
  *       not capture every picture of the entry.</li>
- *   <li>Nothing is deleted from the bucket.</li>
+ *   <li>A picture's object is deleted from the bucket once the picture is in the database: right after it is
+ *       stored, and also when a load finds the object of a picture the entry already holds. The object of a
+ *       rejected picture stays, so the next capture reuses it. Capture files are never deleted.</li>
  * </ul>
  *
  * <p>A problem with an entry rejects that entry, and a problem with a picture rejects that picture; neither stops
@@ -100,10 +102,11 @@ public class LegoWoodenToysCatalogEntryLoader {
             int picturesRemoved,
             int picturesMoved,
             long bytesAdded,
+            int pictureObjectsDeleted,
             List<String> rejectedPictures
     ) {
         static EntryResult rejected(String reason) {
-            return new EntryResult(EntryOutcome.REJECTED, reason, 0, 0, 0, 0L, List.of());
+            return new EntryResult(EntryOutcome.REJECTED, reason, 0, 0, 0, 0L, 0, List.of());
         }
     }
 
@@ -141,7 +144,7 @@ public class LegoWoodenToysCatalogEntryLoader {
         EntryOutcome outcome = fields.added() ? EntryOutcome.ADDED
                 : fields.written() || work.changed() ? EntryOutcome.CHANGED : EntryOutcome.UNCHANGED;
         return new EntryResult(outcome, null, work.added, work.removed, work.moved, work.bytesAdded,
-                List.copyOf(work.rejected));
+                work.objectsDeleted, List.copyOf(work.rejected));
     }
 
     private record Fields(int externalCatalogItemId, boolean added, boolean written, LegoWoodenToyCatalogItem detail) {
@@ -261,8 +264,10 @@ public class LegoWoodenToysCatalogEntryLoader {
         int removed;
         int moved;
         long bytesAdded;
+        int objectsDeleted;
         final List<String> rejected = new ArrayList<>();
 
+        /** Whether the database changed. Deleting an object from the bucket does not count. */
         boolean changed() {
             return added > 0 || removed > 0 || moved > 0;
         }
@@ -292,7 +297,7 @@ public class LegoWoodenToysCatalogEntryLoader {
                 listedAssetIds.add(picture.sourceAssetId());
             }
             try {
-                loadPicture(bucket, itemId, picture, held, work);
+                loadPicture(bucket, entry.uid(), itemId, picture, held, work);
             } catch (Rejected e) {
                 work.rejected.add(label + ": " + e.getMessage());
             } catch (RuntimeException e) {
@@ -331,7 +336,7 @@ public class LegoWoodenToysCatalogEntryLoader {
         return work;
     }
 
-    private void loadPicture(String bucket, int itemId, Picture picture,
+    private void loadPicture(String bucket, String entryUid, int itemId, Picture picture,
                              Map<String, LegoWoodenToyCatalogItemImage> held, PictureWork work) {
         if (blank(picture.sourceAssetId())) {
             throw new Rejected("it has no picture id");
@@ -342,6 +347,10 @@ public class LegoWoodenToysCatalogEntryLoader {
                 throw new Rejected("the capture lists it as already stored, but the entry does not hold it");
             }
             move(stored, picture.sortOrder(), work);
+            // The capture names no object for a picture the database held. One left by an earlier load is
+            // at the key the capture gives every picture.
+            deleteObject(bucket, properties.pictureObjectKey(entryUid, picture.sourceAssetId(), picture.fileName()),
+                    true, work);
             return;
         }
         String checksum = picture.sha256() == null ? "" : picture.sha256().toLowerCase(Locale.ROOT);
@@ -350,6 +359,7 @@ public class LegoWoodenToysCatalogEntryLoader {
         }
         if (stored != null && checksum.equals(stored.getSha256())) {
             move(stored, picture.sortOrder(), work);
+            deleteObject(bucket, picture.objectKey(), true, work);
             return;
         }
         LegoWoodenToyCatalogItemImage replaced = stored;
@@ -393,6 +403,29 @@ public class LegoWoodenToysCatalogEntryLoader {
             work.removed++;
         }
         held.put(picture.sourceAssetId(), image);
+        deleteObject(bucket, picture.objectKey(), false, work);
+    }
+
+    /**
+     * Deletes the object of a picture that is in the database. Never a key outside the picture prefix. A failure is
+     * logged and does not reject the picture: the next load finds the object and deletes it.
+     *
+     * @param checkFirst look whether the object exists, where it usually does not
+     */
+    private void deleteObject(String bucket, String key, boolean checkFirst, PictureWork work) {
+        if (!properties.isDeleteLoadedPictureObjects() || blank(key)
+                || !key.startsWith(properties.getObjectPrefix() + "/images/")) {
+            return;
+        }
+        try {
+            if (checkFirst && !s3Service.objectExists(bucket, key)) {
+                return;
+            }
+            s3Service.deleteObject(bucket, key);
+            work.objectsDeleted++;
+        } catch (RuntimeException e) {
+            log.warn("lego_wooden_toys.load.picture_object_not_deleted key={}", key, e);
+        }
     }
 
     private void move(LegoWoodenToyCatalogItemImage stored, int sortOrder, PictureWork work) {

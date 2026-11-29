@@ -143,6 +143,13 @@ class S3EventRouterTest {
         verifyNoInteractions(kafkaTemplate);
     }
 
+    @Test
+    void routeDelete_leavesADeletedWoodenToysPictureObjectUnrouted() {
+        router.routeDelete(deleteEvent("lego-uploads-sandbox", "lego/wooden-toys/images/blt1/bltA-ferry.jpg"));
+
+        verifyNoInteractions(kafkaTemplate);
+    }
+
     private static ObjectUploadedEvent uploadEvent(String bucket, String key) {
         return ObjectUploadedEvent.builder()
                 .bucket(bucket)

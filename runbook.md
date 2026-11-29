@@ -622,7 +622,8 @@ The pictures are LEGO's property. They stay inside the system; nothing publishes
 
 A capture file arriving in the uploads bucket starts the load of the catalog into this environment's database.
 Nothing else starts it: there is no schedule and no endpoint. The load reads the bucket and writes to the
-database; it never writes to or deletes from the bucket.
+database. It never writes to the bucket, and it deletes one thing from it: the object of a picture that is in
+the database.
 
 **The path.**
 
@@ -667,6 +668,12 @@ capture file put at lego/wooden-toys/catalog/<capture time>.json
 - A stored picture from lego.com that its entry no longer lists is removed, unless the entry says
   `picturesIncomplete`. A picture LEGO replaced (same picture id, other bytes) is replaced. Reordered pictures
   are moved without reading their bytes.
+- **A picture's object is deleted from the bucket once the picture is in the database** (owner's decision,
+  2026-11-29): right after it is stored, and also when a load finds the object of a picture the entry already
+  holds. The object of a rejected picture stays, so the next capture does not download it again. Only keys
+  under `lego/wooden-toys/images/` are ever deleted. A delete the bucket refuses is logged
+  (`lego_wooden_toys.load.picture_object_not_deleted`) and tried again by the next load.
+  `delete-loaded-picture-objects: false` (`lego.catalog-capture.lego-wooden-toys`) keeps the objects.
 - An entry from an earlier capture does not overwrite one stored by a later capture: it is rejected.
 - A problem with an entry rejects that entry, and a problem with a picture rejects that picture. Neither stops
   the rest, and each is in the report with its reason.
@@ -685,6 +692,7 @@ curl "$INGRESS/internal/catalog-load/lego-wooden-toys"
 | `entriesRejected`, `rejectedEntries` | Entries not loaded, each with its reason |
 | `entriesMissing`, `missingEntries` | Stored entries from lego.com the capture no longer lists (kept) |
 | `picturesAdded`, `picturesRemoved`, `picturesMoved`, `bytesAdded` | What happened to pictures |
+| `pictureObjectsDeleted` | Picture objects deleted from the bucket because their picture is in the database |
 | `picturesRejected`, `rejectedPictures` | Pictures not stored, each with its reason |
 
 | Outcome | Meaning | What to do |
@@ -714,9 +722,9 @@ SELECT COUNT(*), SUM(byte_size) FROM lego_wooden_toy_catalog_item_image WHERE im
 
 After a load, a dry run of the capture must report `entriesChanged` 0.
 
-**The bucket keeps its objects.** The load does not delete a picture object or a capture file once it is in the
-database, and the bucket has no expiry. The dated capture files are the record of what LEGO published at each
-capture.
+**What stays in the bucket.** The dated capture files, which are the record of what LEGO published at each
+capture (the bucket has no expiry), and the object of any picture that is not in the database yet. After a
+load with no rejected picture, `lego/wooden-toys/images/` is empty.
 
 ## Operating
 

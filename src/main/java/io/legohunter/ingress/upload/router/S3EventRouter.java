@@ -98,6 +98,12 @@ public class S3EventRouter {
             return;
         }
 
+        if (key != null && key.startsWith(LEGO_WOODEN_TOYS_PREFIX)) {
+            // The load of LEGO's wooden toys catalog deletes a picture's object once the picture is stored.
+            log.debug("Not routing delete event with key {}", key);
+            return;
+        }
+
         throw new IllegalArgumentException("Unsupported bucket [%s] and key [%s] for delete routing".formatted(bucket, key));
     }
 

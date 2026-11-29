@@ -385,6 +385,56 @@ class LegoWoodenToysCatalogEntryLoaderTest {
     }
 
     @Test
+    void aStoredPicturesObjectIsDeletedFromTheBucketAndARejectedOnesIsKept() {
+        bucket.put(ferryPicture, "ferry");
+        bucket.put(groupPicture, "not the group");
+        bucket.objects.put("lego/wooden-toys/catalog/20261202T041500Z.json", bytes("{}"));
+
+        EntryResult result = load(ferry(ferryPicture, groupPicture));
+
+        assertThat(result.picturesAdded()).isEqualTo(1);
+        assertThat(result.rejectedPictures()).hasSize(1);
+        assertThat(result.pictureObjectsDeleted()).isEqualTo(1);
+        assertThat(bucket.deletes).containsExactly(ferryPicture.objectKey());
+        assertThat(bucket.objects).containsOnlyKeys(groupPicture.objectKey(),
+                "lego/wooden-toys/catalog/20261202T041500Z.json");
+        assertThat(storedPictures().get(0).getImage()).isEqualTo(bytes("ferry"));
+    }
+
+    @Test
+    void anObjectLeftByAnEarlierLoadIsDeletedWhenItsPictureIsAlreadyStored() {
+        properties.setDeleteLoadedPictureObjects(false);
+        bucket.put(ferryPicture, "ferry");
+        bucket.put(groupPicture, "group");
+        load(ferry(ferryPicture, groupPicture));
+        assertThat(bucket.deletes).isEmpty();
+        assertThat(bucket.objects).hasSize(2);
+        properties.setDeleteLoadedPictureObjects(true);
+
+        // One picture is listed with its object again, the other as already held, without an object key.
+        EntryResult result = loader.load(BUCKET, NEXT_CAPTURE, ferry(ferryPicture, groupPicture.held()));
+
+        assertThat(result.outcome()).isEqualTo(EntryOutcome.UNCHANGED);
+        assertThat(result.pictureObjectsDeleted()).isEqualTo(2);
+        assertThat(bucket.objects).isEmpty();
+        assertThat(storedPictures()).hasSize(2);
+    }
+
+    @Test
+    void aDeleteTheBucketRefusesDoesNotRejectThePicture() {
+        bucket.put(ferryPicture, "ferry");
+        bucket.deleteFails = true;
+
+        EntryResult result = load(ferry(ferryPicture));
+
+        assertThat(result.outcome()).isEqualTo(EntryOutcome.ADDED);
+        assertThat(result.picturesAdded()).isEqualTo(1);
+        assertThat(result.rejectedPictures()).isEmpty();
+        assertThat(result.pictureObjectsDeleted()).isZero();
+        assertThat(bucket.objects).containsKey(ferryPicture.objectKey());
+    }
+
+    @Test
     void aPictureTooLargeForTheDatabasePacketIsRejectedWithAPlainReasonAndTheNextOneIsStored() {
         FakeWoodenToys smallPackets = new FakeWoodenToys(catalogItems) {
             @Override

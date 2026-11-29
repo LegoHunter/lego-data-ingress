@@ -71,6 +71,17 @@ public class LegoWoodenToysCaptureProperties {
 
     /** Object key prefix in the uploads bucket, without a trailing slash. */
     private String objectPrefix = "lego/wooden-toys";
+    /**
+     * The load deletes a picture's object from the bucket once the picture is in the database. The capture files
+     * are kept. False keeps the picture objects.
+     */
+    private boolean deleteLoadedPictureObjects = true;
+
+    /** Key of a picture's object: {@code <prefix>/images/<entry id>/<picture id>-<file name>}. */
+    public String pictureObjectKey(String entryUid, String assetId, String fileName) {
+        return "%s/images/%s/%s-%s".formatted(objectPrefix, entryUid, assetId,
+                (fileName == null ? "" : fileName).replaceAll("[^A-Za-z0-9._-]", "_"));
+    }
 
     public String pageUrl(int page) {
         return baseUrl + overviewPath + (page <= 1 ? "" : "/page-" + page);

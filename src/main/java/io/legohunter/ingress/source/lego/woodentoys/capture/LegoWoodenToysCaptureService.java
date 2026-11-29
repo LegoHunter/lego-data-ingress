@@ -52,7 +52,7 @@ import java.util.Set;
  *   <li>A picture the site answers "not found" for, or one over the size limit, is reported and left out; the
  *       entry is still captured. A server error or connection failure that outlasts the retries fails the run
  *       before the capture file is written. Pictures already put in the bucket stay there and are reused by the
- *       next run.</li>
+ *       next run. The load deletes a picture's object once the picture is in the database.</li>
  *   <li>When nothing differs from the database, no capture file is written, unless {@code force} is set.</li>
  * </ul>
  */
@@ -294,8 +294,7 @@ public class LegoWoodenToysCaptureService {
         if (picture.byteSize() != null && picture.byteSize() > properties.getMaxPictureBytes()) {
             return problem(tally, label, "larger than the limit: %d bytes".formatted(picture.byteSize()));
         }
-        String key = "%s/images/%s/%s-%s".formatted(properties.getObjectPrefix(), entry.uid(),
-                picture.sourceAssetId(), picture.fileName().replaceAll("[^A-Za-z0-9._-]", "_"));
+        String key = properties.pictureObjectKey(entry.uid(), picture.sourceAssetId(), picture.fileName());
 
         if (s3Service.objectExists(uploadsBucket, key)) {
             Measured inBucket;

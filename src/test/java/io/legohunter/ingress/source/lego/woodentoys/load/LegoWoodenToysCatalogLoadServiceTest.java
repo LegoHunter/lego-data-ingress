@@ -88,6 +88,8 @@ class LegoWoodenToysCatalogLoadServiceTest {
         assertThat(report.entriesMissing()).isZero();
         assertThat(report.picturesAdded()).isEqualTo(2);
         assertThat(report.bytesAdded()).isEqualTo(10);
+        assertThat(report.pictureObjectsDeleted()).isEqualTo(2);
+        assertThat(bucket.objects).isEmpty();
         assertThat(report.finishedAt()).isEqualTo(NOW);
         assertThat(catalogItems.rows).hasSize(3);
         assertThat(woodenToys.items).hasSize(3);

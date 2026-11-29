@@ -62,6 +62,8 @@ final class LoadFakes {
     static class FakeBucket implements S3Service {
         final Map<String, byte[]> objects = new HashMap<>();
         final List<String> reads = new ArrayList<>();
+        final List<String> deletes = new ArrayList<>();
+        boolean deleteFails;
 
         void put(Picture picture, String content) {
             objects.put(picture.objectKey(), bytes(content));
@@ -93,7 +95,14 @@ final class LoadFakes {
 
         @Override
         public void deleteObject(String bucket, String key) {
-            throw new UnsupportedOperationException("the load never deletes from the bucket");
+            if (deleteFails) {
+                throw new IllegalStateException("the bucket refused the delete");
+            }
+            if (!key.startsWith("lego/wooden-toys/images/")) {
+                throw new AssertionError("the load deleted outside the picture prefix: " + key);
+            }
+            objects.remove(key);
+            deletes.add(key);
         }
     }
 

@@ -114,7 +114,7 @@ public class LegoWoodenToysCatalogLoadService {
     public synchronized void fileRejected(String captureKey, String reason) {
         Instant now = clock.instant();
         publish(new LegoWoodenToysCatalogLoadReport(Outcome.FILE_REJECTED, reason, captureKey, null, now, now,
-                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0L, List.of(), List.of(), List.of()));
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0L, 0, List.of(), List.of(), List.of()));
     }
 
     private void finish(Run run, WoodenToysCatalogEntryMessage end) {
@@ -144,7 +144,8 @@ public class LegoWoodenToysCatalogLoadService {
         publish(new LegoWoodenToysCatalogLoadReport(outcome, message, run.captureKey, run.capturedAt, run.startedAt,
                 clock.instant(), run.total, run.positions.size(), run.added, run.changed, run.unchanged,
                 run.rejectedEntries.size(), missing.size(), run.picturesAdded, run.picturesRemoved, run.picturesMoved,
-                run.rejectedPictures.size(), run.bytesAdded, List.copyOf(run.rejectedEntries), List.copyOf(missing),
+                run.rejectedPictures.size(), run.bytesAdded, run.pictureObjectsDeleted,
+                List.copyOf(run.rejectedEntries), List.copyOf(missing),
                 List.copyOf(run.rejectedPictures)));
     }
 
@@ -182,6 +183,7 @@ public class LegoWoodenToysCatalogLoadService {
         int picturesRemoved;
         int picturesMoved;
         long bytesAdded;
+        int pictureObjectsDeleted;
         final List<String> rejectedEntries = new ArrayList<>();
         final List<String> rejectedPictures = new ArrayList<>();
 
@@ -206,6 +208,7 @@ public class LegoWoodenToysCatalogLoadService {
             picturesRemoved += result.picturesRemoved();
             picturesMoved += result.picturesMoved();
             bytesAdded += result.bytesAdded();
+            pictureObjectsDeleted += result.pictureObjectsDeleted();
             for (String rejected : result.rejectedPictures()) {
                 rejectedPictures.add(rejected);
                 log.warn("lego_wooden_toys.load.picture_rejected reason=\"{}\"", rejected);

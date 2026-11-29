@@ -24,6 +24,7 @@ import java.util.List;
  * @param picturesMoved     stored pictures given a new position
  * @param picturesRejected  pictures not stored
  * @param bytesAdded        size of the pictures stored
+ * @param pictureObjectsDeleted  picture objects deleted from the bucket because their picture is in the database
  * @param rejectedEntries   each rejected entry with its reason
  * @param missingEntries    key of each missing entry
  * @param rejectedPictures  each rejected picture with its reason
@@ -47,6 +48,7 @@ public record LegoWoodenToysCatalogLoadReport(
         int picturesMoved,
         int picturesRejected,
         long bytesAdded,
+        int pictureObjectsDeleted,
         List<String> rejectedEntries,
         List<String> missingEntries,
         List<String> rejectedPictures
