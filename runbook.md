@@ -584,8 +584,8 @@ checksum to the configuration.
 | `STOPPED` | A check on the site's answer did not pass; no capture file. `message` says which |
 | `FAILED` | A request or a write failed after its retries; no capture file. Pictures already in the bucket stay and are reused |
 
-A picture the site answers "not found" for, or one over `max-picture-bytes` (60 MB; the database packet limit
-is 64 MB), is listed in `pictureProblems` and left out; its entry is still captured. Such a picture is tried
+A picture the site answers "not found" for, or one over `max-picture-bytes` (60 MB), is listed in
+`pictureProblems` and left out; its entry is still captured. Such a picture is tried
 again on every run. A captured picture whose size is not the size LEGO states for it is kept and listed in
 `pictureSizeDifferences`.
 
@@ -658,7 +658,12 @@ capture file put at lego/wooden-toys/catalog/<capture time>.json
   moved, removed or reported as missing. A capture entry whose key a custom entry holds is rejected.
 - A picture is stored only when its object has the size and SHA-256 the capture file states. LEGO's stock
   picture is refused by its checksum. Pictures are stored one at a time, each in its own statement; the largest
-  is over 40 MB, so one is held in memory at a time.
+  is about 41 MB, so one is held in memory at a time.
+- **A picture's statement is twice its size.** The MySQL driver sends the bytes as hex text. The statement must
+  fit the server's `max_allowed_packet`, so a server at 64 MB stores pictures up to about 32 MB and rejects a
+  larger one with "too large for the database". `max-picture-bytes` (60 MB) needs `max_allowed_packet` at
+  128 MB or more. After the server setting is raised, restart the pod (its connections keep the old limit) and
+  run a capture: it offers the rejected pictures again.
 - A stored picture from lego.com that its entry no longer lists is removed, unless the entry says
   `picturesIncomplete`. A picture LEGO replaced (same picture id, other bytes) is replaced. Reordered pictures
   are moved without reading their bytes.

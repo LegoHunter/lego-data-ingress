@@ -385,6 +385,36 @@ class LegoWoodenToysCatalogEntryLoaderTest {
     }
 
     @Test
+    void aPictureTooLargeForTheDatabasePacketIsRejectedWithAPlainReasonAndTheNextOneIsStored() {
+        FakeWoodenToys smallPackets = new FakeWoodenToys(catalogItems) {
+            @Override
+            public LegoWoodenToyCatalogItemImage insertImage(LegoWoodenToyCatalogItemImage image) {
+                if (image.getByteSize() > 5) {
+                    throw new IllegalStateException("### Error updating database.", new PacketTooBigException());
+                }
+                return super.insertImage(image);
+            }
+        };
+        LegoWoodenToysCatalogEntryLoader limited = new LegoWoodenToysCatalogEntryLoader(catalogItems, smallPackets,
+                bucket, TransactionOperations.withoutTransaction(), properties);
+        Picture big = picture(0, "bltFerry", "bltG", "big.png", "bigger");
+        Picture small = picture(1, "bltFerry", "bltA", "ferry.jpg", "ferry");
+        bucket.put(big, "bigger");
+        bucket.put(small, "ferry");
+
+        EntryResult result = limited.load(BUCKET, CAPTURED, ferry(big, small));
+
+        assertThat(result.outcome()).isEqualTo(EntryOutcome.ADDED);
+        assertThat(result.picturesAdded()).isEqualTo(1);
+        assertThat(result.rejectedPictures()).containsExactly("330-ferry-1957 big.png (bltG): too large for the "
+                + "database: its statement is twice its 6 bytes, more than the server's max_allowed_packet");
+    }
+
+    /** Named like the MySQL driver's exception, which the loader recognises by name. */
+    private static class PacketTooBigException extends RuntimeException {
+    }
+
+    @Test
     void aPictureListedAsAlreadyStoredThatIsNotStoredIsReported() {
         EntryResult result = load(ferry(ferryPicture.held()));
 

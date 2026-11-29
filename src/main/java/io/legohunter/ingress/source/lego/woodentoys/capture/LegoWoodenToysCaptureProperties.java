@@ -63,7 +63,10 @@ public class LegoWoodenToysCaptureProperties {
     private int sharedPictureLimit = 20;
     /** The run stops when it reads fewer entries than this share of the captured entries the database holds. */
     private double minimumEntryRatio = 0.9d;
-    /** A picture LEGO lists as larger than this is reported and not downloaded. The database packet limit is 64 MB. */
+    /**
+     * A picture LEGO lists as larger than this is reported and not downloaded. The load stores a picture in one
+     * statement of twice its size, so the database server's {@code max_allowed_packet} must be over twice this.
+     */
     private long maxPictureBytes = 60_000_000L;
 
     /** Object key prefix in the uploads bucket, without a trailing slash. */

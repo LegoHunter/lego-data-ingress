@@ -47,7 +47,8 @@ import java.util.regex.Pattern;
  *   <li>A stored entry that is already as the capture says is not written to.</li>
  *   <li>A picture is read from the bucket by the key the capture names and stored only when its bytes have the
  *       size and SHA-256 the capture states. LEGO's stock picture is refused. Pictures are stored one at a time,
- *       each in its own statement.</li>
+ *       each in its own statement. The driver sends the bytes as hex text, so that statement is twice the
+ *       picture's size and must fit the server's {@code max_allowed_packet}; one that does not is rejected.</li>
  *   <li>A stored picture from lego.com that the entry no longer lists is removed, unless the capture says it could
  *       not capture every picture of the entry.</li>
  *   <li>Nothing is deleted from the bucket.</li>
@@ -295,8 +296,14 @@ public class LegoWoodenToysCatalogEntryLoader {
             } catch (Rejected e) {
                 work.rejected.add(label + ": " + e.getMessage());
             } catch (RuntimeException e) {
-                log.warn("lego_wooden_toys.load.picture_failed picture=\"{}\"", label, e);
-                work.rejected.add(label + ": " + reason(e));
+                if (packetTooBig(e)) {
+                    // The driver sends the bytes as hex text, so the statement is twice the picture's size.
+                    work.rejected.add(label + (": too large for the database: its statement is twice its %s bytes, "
+                            + "more than the server's max_allowed_packet").formatted(picture.byteSize()));
+                } else {
+                    log.warn("lego_wooden_toys.load.picture_failed picture=\"{}\"", label, e);
+                    work.rejected.add(label + ": " + reason(e));
+                }
             }
         }
 
@@ -514,6 +521,18 @@ public class LegoWoodenToysCatalogEntryLoader {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    private static boolean packetTooBig(Throwable e) {
+        for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+            if (cause.getClass().getSimpleName().equals("PacketTooBigException")) {
+                return true;
+            }
+            if (cause.getCause() == cause) {
+                break;
+            }
+        }
+        return false;
     }
 
     static String reason(Throwable e) {
