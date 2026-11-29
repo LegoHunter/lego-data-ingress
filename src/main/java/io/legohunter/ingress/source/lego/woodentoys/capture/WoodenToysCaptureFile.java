@@ -46,6 +46,9 @@ public record WoodenToysCaptureFile(
      * @param sourceVersion          LEGO's version number of the entry
      * @param sourceUpdatedAt        when LEGO last changed the entry
      * @param pictures               the entry's pictures in LEGO's order, without the stock picture
+     * @param picturesIncomplete     true when a picture LEGO lists for the entry was left out because it could not
+     *                               be captured. The load then keeps the stored pictures the list does not name:
+     *                               a picture that failed to download must not look like one LEGO removed.
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -66,12 +69,20 @@ public record WoodenToysCaptureFile(
             String notesEnglish,
             Integer sourceVersion,
             Instant sourceUpdatedAt,
-            List<Picture> pictures
+            List<Picture> pictures,
+            Boolean picturesIncomplete
     ) {
         public Entry withPictures(List<Picture> newPictures) {
             return new Entry(uid, slug, url, productNumber, productNumberSortable, alternateNumberText, originalTitle,
                     englishTitle, launchYearText, exitYearText, averageSizeText, seriesText, notesOriginal,
-                    notesEnglish, sourceVersion, sourceUpdatedAt, newPictures);
+                    notesEnglish, sourceVersion, sourceUpdatedAt, newPictures, picturesIncomplete);
+        }
+
+        /** This entry, marked as missing a picture LEGO lists. */
+        public Entry withPicturesIncomplete() {
+            return new Entry(uid, slug, url, productNumber, productNumberSortable, alternateNumberText, originalTitle,
+                    englishTitle, launchYearText, exitYearText, averageSizeText, seriesText, notesOriginal,
+                    notesEnglish, sourceVersion, sourceUpdatedAt, pictures, Boolean.TRUE);
         }
     }
 

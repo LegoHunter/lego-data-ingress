@@ -17,6 +17,7 @@ public class S3EventRouter {
 
     private static final String PHOTO_UPLOAD_PREFIX = "photos/";
     private static final String LEGO_WOODEN_TOYS_PREFIX = "lego/wooden-toys/";
+    private static final String LEGO_WOODEN_TOYS_CATALOG_PREFIX = "lego/wooden-toys/catalog/";
     private static final String REJECTED_PHOTO_PREFIX = "photos/rejected/";
     private static final String DUPLICATE_PHOTO_PREFIX = "photos/duplicate/";
     private static final String JPEG_EXTENSION = ".jpg";
@@ -51,6 +52,9 @@ public class S3EventRouter {
     @Value("${kafka.topic-configuration.upload-rebrickable-theme.topic}")
     private String rebrickableThemeTopic;
 
+    @Value("${kafka.topic-configuration.upload-lego-wooden-toys-catalog.topic}")
+    private String legoWoodenToysCatalogTopic;
+
     public void routeUpload(ObjectUploadedEvent event) {
 
         String bucket = event.getBucket();
@@ -67,9 +71,15 @@ public class S3EventRouter {
             return;
         }
 
+        if (key.startsWith(LEGO_WOODEN_TOYS_CATALOG_PREFIX)) {
+            // A capture file of LEGO's wooden toys catalog: its arrival starts the load.
+            log.info("Routing upload event {} with key {} to {}", event, key, legoWoodenToysCatalogTopic);
+            s3EventRoutingKafkaTemplate.send(legoWoodenToysCatalogTopic, key, event);
+            return;
+        }
+
         if (key.startsWith(LEGO_WOODEN_TOYS_PREFIX)) {
-            // The capture of LEGO's wooden toys catalog writes here. Its picture objects are never routed: they
-            // are read when their entry is loaded. Its capture file is not routed either until the load exists.
+            // The capture's picture objects are never routed: each is read when its entry is loaded.
             log.debug("Not routing upload event with key {}", key);
             return;
         }
@@ -85,6 +95,12 @@ public class S3EventRouter {
         if (s3BucketProperties.finalPhotoBucket().equals(bucket) && isFinalPhotoKey(key)) {
             log.info("Routing delete event {} with key {} to {}", event, key, photoDeleteTopic);
             s3EventRoutingKafkaTemplate.send(photoDeleteTopic, key, event);
+            return;
+        }
+
+        if (key != null && key.startsWith(LEGO_WOODEN_TOYS_PREFIX)) {
+            // The load of LEGO's wooden toys catalog deletes a picture's object once the picture is stored.
+            log.debug("Not routing delete event with key {}", key);
             return;
         }
 

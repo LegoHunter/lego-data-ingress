@@ -32,7 +32,7 @@ Intake of a physical item up to a local BrickLink draft is done by lego-data-ser
   BricklinkInventoryReconciliationJob (drift)   BricklinkLotAuditJob (lower-env lots never public)
 
   Orders:     BricklinkOpenOrderProbeJob (read BrickLink orders) -> FulfillmentScheduledSyncJob (PROD writes)
-  Photos/catalog: S3 upload events -> Kafka -> photo, BrickLink and Rebrickable catalog ingestion
+  Photos/catalog: S3 upload events -> Kafka -> photo, BrickLink, Rebrickable and LEGO wooden toys catalog ingestion
   Images:     ImageHostingScheduledSyncJob -> Flickr albums + flic.kr short links (via lego-imaging)
 ```
 
@@ -547,7 +547,8 @@ database.
 LEGO publishes its catalog of wooden toys at `https://www.lego.com/en-us/history/wooden-toys/overview`. The capture
 copies it into this environment's uploads bucket: every entry's fields, and every picture except LEGO's stock
 "image on its way" picture. It reads lego.com and the database and writes only to the bucket. Loading the capture
-into the database is a separate step, started by the capture file arriving in the bucket.
+into the database is a separate step, started by the capture file arriving in the bucket: see
+[LEGO wooden toys catalog load](#lego-wooden-toys-catalog-load).
 
 **What a run does** (`LegoWoodenToysCaptureService`):
 
@@ -562,7 +563,9 @@ into the database is a separate step, started by the capture file arriving in th
    `lego/wooden-toys/images/<entry id>/<picture id>-<file name>`. Only pictures the database does not hold are
    downloaded. A picture an earlier run already put in the bucket is not downloaded again.
 5. **Puts the capture file last**, at `lego/wooden-toys/catalog/<capture time>.json`
-   (`WoodenToysCaptureFile`). It lists every entry, and for each picture its object key, size and SHA-256.
+   (`WoodenToysCaptureFile`). It lists every entry, and for each picture its object key, size and SHA-256. A
+   picture the database already held is listed without them (`alreadyHeld`). An entry with a picture that could
+   not be captured says so (`picturesIncomplete`), so the load does not take that picture for one LEGO removed.
 
 **The stock picture.** LEGO attaches the same placeholder picture to every entry that has none (226 of 667
 entries on 2026-11-26). It is refused by its id before download and by its checksum after; both are in
@@ -581,8 +584,8 @@ checksum to the configuration.
 | `STOPPED` | A check on the site's answer did not pass; no capture file. `message` says which |
 | `FAILED` | A request or a write failed after its retries; no capture file. Pictures already in the bucket stay and are reused |
 
-A picture the site answers "not found" for, or one over `max-picture-bytes` (60 MB; the database packet limit
-is 64 MB), is listed in `pictureProblems` and left out; its entry is still captured. Such a picture is tried
+A picture the site answers "not found" for, or one over `max-picture-bytes` (60 MB), is listed in
+`pictureProblems` and left out; its entry is still captured. Such a picture is tried
 again on every run. A captured picture whose size is not the size LEGO states for it is kept and listed in
 `pictureSizeDifferences`.
 
@@ -590,9 +593,8 @@ again on every run. A captured picture whose size is not the size LEGO states fo
 `scheduled.enabled` adds the scheduled run (`scheduled.cron`; the default is monthly, 04:15 on the 2nd). SANDBOX
 runs it every Sunday at 04:15, DEV on the 1st and the 15th at 04:15 (cron has no 14-day interval), and PROD has
 both switches off; when PROD is switched on it takes the monthly default. The scheduled run starts the capture
-in the background, so it does not hold up the other scheduled jobs. Until the capture file is loaded into the
-database, every scheduled run finds all entries new and writes a capture file; pictures already in the bucket
-are not downloaded again.
+in the background, so it does not hold up the other scheduled jobs. A run right after a load finds nothing
+changed and writes nothing.
 
 **Run it by hand.**
 
@@ -615,6 +617,114 @@ curl "$INGRESS/internal/catalog-capture/lego-wooden-toys"
 `CatalogCaptureNeedsAttention` are in `lego-server-configuration/prometheus/prometheus-alerting-values.yaml`.
 
 The pictures are LEGO's property. They stay inside the system; nothing publishes them.
+
+## LEGO wooden toys catalog load
+
+A capture file arriving in the uploads bucket starts the load of the catalog into this environment's database.
+Nothing else starts it: there is no schedule and no endpoint. The load reads the bucket and writes to the
+database. It never writes to the bucket, and it deletes one thing from it: the object of a picture that is in
+the database.
+
+**The path.**
+
+```text
+capture file put at lego/wooden-toys/catalog/<capture time>.json
+  -> bucket event -> <env>-s3-events -> S3EventRouter -> <env>-upload-lego-wooden-toys-catalog
+  -> LegoWoodenToysCatalogS3EventListener: reads the file, sends one message per entry and one that ends it
+  -> <env>-lego-wooden-toys-catalog-entry -> LegoWoodenToysCatalogEntryConsumer
+  -> LegoWoodenToysCatalogLoadService: loads each entry, then reports
+```
+
+- Picture objects under `lego/wooden-toys/images/` are not routed. Each is read when its entry is loaded.
+- A message carries the entry's fields and the object keys of its pictures, never picture bytes.
+- Every message of one capture has the capture file's key as its Kafka key, so they stay in one partition and
+  in order. The consumer takes one message at a time (`max-poll-records: 1`).
+
+**What is written** (`LegoWoodenToysCatalogEntryLoader`).
+
+| Table | Row |
+| --- | --- |
+| `external_catalog_item` | Service `LEGO` (1), item type `W`. `external_item_key` is the entry's address slug, `external_unique_key` LEGO's id of the entry. `item_name` is the English title, or the Danish one when there is none. `year_released` is the first 4-digit year in the Launch Year text. |
+| `lego_wooden_toy_catalog_item` | Every field as LEGO wrote it, `entry_source` `LEGO_COM`, LEGO's version and update time, and `captured_at`: when the capture that last wrote the entry was taken. |
+| `lego_wooden_toy_catalog_item_image` | One row per picture with its bytes, `image_source` `LEGO_COM`. |
+
+**Rules.**
+
+- A stored entry is found by LEGO's id first, then by its slug. A slug LEGO changed updates the row.
+- A stored entry that is already as the capture says is not written to. Loading the same capture file again
+  changes nothing.
+- An entry is never deleted. A stored entry from lego.com that the capture does not list is reported as missing
+  and kept, because an owned item may point at it.
+- A custom entry (`entry_source` `CUSTOM`) and a custom picture (`image_source` `CUSTOM`) are never changed,
+  moved, removed or reported as missing. A capture entry whose key a custom entry holds is rejected.
+- A picture is stored only when its object has the size and SHA-256 the capture file states. LEGO's stock
+  picture is refused by its checksum. Pictures are stored one at a time, each in its own statement; the largest
+  is about 41 MB, so one is held in memory at a time.
+- **A picture's statement is twice its size.** The MySQL driver sends the bytes as hex text. The statement must
+  fit the server's `max_allowed_packet`, so a server at 64 MB stores pictures up to about 32 MB and rejects a
+  larger one with "too large for the database". `max-picture-bytes` (60 MB) needs `max_allowed_packet` at
+  128 MB or more. After the server setting is raised, restart the pod (its connections keep the old limit) and
+  run a capture: it offers the rejected pictures again.
+- A stored picture from lego.com that its entry no longer lists is removed, unless the entry says
+  `picturesIncomplete`. A picture LEGO replaced (same picture id, other bytes) is replaced. Reordered pictures
+  are moved without reading their bytes.
+- **A picture's object is deleted from the bucket once the picture is in the database** (owner's decision,
+  2026-11-29): right after it is stored, and also when a load finds the object of a picture the entry already
+  holds. The object of a rejected picture stays, so the next capture does not download it again. Only keys
+  under `lego/wooden-toys/images/` are ever deleted. A delete the bucket refuses is logged
+  (`lego_wooden_toys.load.picture_object_not_deleted`) and tried again by the next load.
+  `delete-loaded-picture-objects: false` (`lego.catalog-capture.lego-wooden-toys`) keeps the objects.
+- An entry from an earlier capture does not overwrite one stored by a later capture: it is rejected.
+- A problem with an entry rejects that entry, and a problem with a picture rejects that picture. Neither stops
+  the rest, and each is in the report with its reason.
+
+**The report.** A load ends with one log line, `lego_wooden_toys.load.result`, and the same report is kept for
+the status endpoint (in memory; lost when the pod restarts):
+
+```bash
+curl "$INGRESS/internal/catalog-load/lego-wooden-toys"
+```
+
+| Field | Meaning |
+| --- | --- |
+| `entriesInFile`, `entriesSeen` | Entries the file lists, and how many this instance handled |
+| `entriesAdded`, `entriesChanged`, `entriesUnchanged` | Every loaded entry is in one of these |
+| `entriesRejected`, `rejectedEntries` | Entries not loaded, each with its reason |
+| `entriesMissing`, `missingEntries` | Stored entries from lego.com the capture no longer lists (kept) |
+| `picturesAdded`, `picturesRemoved`, `picturesMoved`, `bytesAdded` | What happened to pictures |
+| `pictureObjectsDeleted` | Picture objects deleted from the bucket because their picture is in the database |
+| `picturesRejected`, `rejectedPictures` | Pictures not stored, each with its reason |
+
+| Outcome | Meaning | What to do |
+| --- | --- | --- |
+| `COMPLETED` | Everything in the file is loaded or was already loaded | Nothing |
+| `COMPLETED_WITH_PROBLEMS` | Loaded, with rejected entries or pictures, or missing entries | Read the lists. A rejected picture is offered again by the next capture, because the database still does not hold it |
+| `INCOMPLETE` | The pod restarted during the load, so this instance handled only part of the file. The entries it handled are loaded; the counts are partial | Write the capture file again (`force=true` on the capture endpoint) for a full report. Loading again is safe |
+| `FILE_REJECTED` | The file could not be read, is not a capture this load reads (schema version, source, no entries), or its entries could not be queued. Nothing was loaded. `message` says why | Fix the cause and write the capture file again |
+
+Each rejected entry and picture is also logged when it happens, as `lego_wooden_toys.load.entry_rejected` and
+`lego_wooden_toys.load.picture_rejected`.
+
+**Metrics** (label `source="lego_wooden_toys"`): `catalog_load_job_total{outcome}`,
+`catalog_load_last_run_failed` (1 after an `INCOMPLETE` or `FILE_REJECTED` load),
+`catalog_load_last_success_timestamp_seconds`, `catalog_load_entries_current{result}` for `added`, `changed`,
+`unchanged`, `missing` and `rejected`, and `catalog_load_pictures_current{result}` for `added`, `removed` and
+`rejected`. A failed load changes only the failed gauge.
+
+**First load in an environment.** Start a capture by hand with `apply=true` (above). It downloads about 500
+pictures, 1.4 GB, into the bucket and writes the capture file; the load then stores about 667 entries and those
+pictures in the database. Check with:
+
+```sql
+SELECT COUNT(*) FROM lego_wooden_toy_catalog_item WHERE entry_source = 'LEGO_COM';
+SELECT COUNT(*), SUM(byte_size) FROM lego_wooden_toy_catalog_item_image WHERE image_source = 'LEGO_COM';
+```
+
+After a load, a dry run of the capture must report `entriesChanged` 0.
+
+**What stays in the bucket.** The dated capture files, which are the record of what LEGO published at each
+capture (the bucket has no expiry), and the object of any picture that is not in the database yet. After a
+load with no rejected picture, `lego/wooden-toys/images/` is empty.
 
 ## Operating
 
@@ -651,6 +761,7 @@ DEV and PROD each publish to their own Flickr account.
 | `POST /internal/bricklink/marketplace-sync/description-backfill?apply=false` | See above |
 | `POST /internal/catalog-capture/lego-wooden-toys?apply=false&force=false` | Start a capture of LEGO's wooden toys catalog in the background (dry run unless `apply=true`; 409 while one runs; 404 when off) |
 | `GET /internal/catalog-capture/lego-wooden-toys` | Whether a capture is running, and the last result |
+| `GET /internal/catalog-load/lego-wooden-toys` | The load of a wooden toys capture in progress, and the report of the last one |
 | `/internal/image-hosting/...` | See above |
 
 **Watching it.** The Grafana dashboard `lego-data-ingress` has a row per plane. Every job logs one

@@ -52,7 +52,7 @@ import java.util.Set;
  *   <li>A picture the site answers "not found" for, or one over the size limit, is reported and left out; the
  *       entry is still captured. A server error or connection failure that outlasts the retries fails the run
  *       before the capture file is written. Pictures already put in the bucket stay there and are reused by the
- *       next run.</li>
+ *       next run. The load deletes a picture's object once the picture is in the database.</li>
  *   <li>When nothing differs from the database, no capture file is written, unless {@code force} is set.</li>
  * </ul>
  */
@@ -142,12 +142,14 @@ public class LegoWoodenToysCaptureService {
             Set<String> heldPictures = held.map(HeldEntry::legoPictureAssetIds).orElse(Set.of());
             List<Picture> pictures = new ArrayList<>();
             boolean pictureToCapture = false;
+            boolean pictureLeftOut = false;
             for (Picture picture : entry.pictures()) {
                 tally.picturesListed++;
                 if (stockIds.contains(picture.sourceAssetId())) {
                     tally.stockPicturesRefused++;
                 } else if (suspectIds.contains(picture.sourceAssetId())) {
                     // reported once, in suspectSharedPictures
+                    pictureLeftOut = true;
                 } else if (heldPictures.contains(picture.sourceAssetId())) {
                     tally.picturesAlreadyHeld++;
                     pictures.add(picture.held());
@@ -163,7 +165,8 @@ public class LegoWoodenToysCaptureService {
             if (held.isEmpty() || pictureToCapture || differs(entry, held.get(), pictures)) {
                 tally.entriesChanged++;
             }
-            planned.add(entry.withPictures(pictures));
+            Entry plannedEntry = entry.withPictures(pictures);
+            planned.add(pictureLeftOut ? plannedEntry.withPicturesIncomplete() : plannedEntry);
         }
 
         if (!tally.apply) {
@@ -181,6 +184,7 @@ public class LegoWoodenToysCaptureService {
         List<Entry> captured = new ArrayList<>();
         for (Entry entry : planned) {
             List<Picture> pictures = new ArrayList<>();
+            int problemsBefore = tally.pictureProblems.size();
             for (Picture picture : entry.pictures()) {
                 if (picture.alreadyHeld()) {
                     pictures.add(picture);
@@ -188,7 +192,10 @@ public class LegoWoodenToysCaptureService {
                     capturePicture(entry, picture, stockChecksums, tally).ifPresent(pictures::add);
                 }
             }
-            captured.add(entry.withPictures(renumbered(pictures)));
+            Entry capturedEntry = entry.withPictures(renumbered(pictures));
+            // A picture that could not be captured is left out; the entry says so, so the load keeps a stored copy.
+            captured.add(tally.pictureProblems.size() > problemsBefore
+                    ? capturedEntry.withPicturesIncomplete() : capturedEntry);
         }
 
         // The capture file last: its arrival starts the load.
@@ -287,8 +294,7 @@ public class LegoWoodenToysCaptureService {
         if (picture.byteSize() != null && picture.byteSize() > properties.getMaxPictureBytes()) {
             return problem(tally, label, "larger than the limit: %d bytes".formatted(picture.byteSize()));
         }
-        String key = "%s/images/%s/%s-%s".formatted(properties.getObjectPrefix(), entry.uid(),
-                picture.sourceAssetId(), picture.fileName().replaceAll("[^A-Za-z0-9._-]", "_"));
+        String key = properties.pictureObjectKey(entry.uid(), picture.sourceAssetId(), picture.fileName());
 
         if (s3Service.objectExists(uploadsBucket, key)) {
             Measured inBucket;

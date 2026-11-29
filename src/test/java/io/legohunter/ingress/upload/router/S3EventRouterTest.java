@@ -35,6 +35,7 @@ class S3EventRouterTest {
         ReflectionTestUtils.setField(router, "bricklinkCategoryTopic", "sandbox-upload-bricklink-category");
         ReflectionTestUtils.setField(router, "rebrickableCatalogTopic", "sandbox-upload-rebrickable-catalog");
         ReflectionTestUtils.setField(router, "rebrickableThemeTopic", "sandbox-upload-rebrickable-theme");
+        ReflectionTestUtils.setField(router, "legoWoodenToysCatalogTopic", "sandbox-upload-lego-wooden-toys-catalog");
     }
 
     @Test
@@ -63,12 +64,22 @@ class S3EventRouterTest {
                 .send(topic, key, event);
     }
 
+    @Test
+    void routeUpload_routesAWoodenToysCaptureFileToItsTopic() {
+        String key = "lego/wooden-toys/catalog/20261202T041500Z.json";
+        ObjectUploadedEvent event = uploadEvent("lego-uploads-sandbox", key);
+
+        router.routeUpload(event);
+
+        verify(kafkaTemplate).send("sandbox-upload-lego-wooden-toys-catalog", key, event);
+    }
+
     @ParameterizedTest
     @CsvSource({
             "lego/wooden-toys/images/blt1/bltA-ferry.jpg",
-            "lego/wooden-toys/catalog/20261202T041500Z.json"
+            "lego/wooden-toys/other/notes.txt"
     })
-    void routeUpload_leavesWoodenToysCaptureObjectsUnrouted(String key) {
+    void routeUpload_leavesTheOtherWoodenToysObjectsUnrouted(String key) {
         router.routeUpload(uploadEvent("lego-uploads-sandbox", key));
 
         verifyNoInteractions(kafkaTemplate);
@@ -128,6 +139,13 @@ class S3EventRouterTest {
         assertThatThrownBy(() -> router.routeDelete(event))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Unsupported bucket");
+
+        verifyNoInteractions(kafkaTemplate);
+    }
+
+    @Test
+    void routeDelete_leavesADeletedWoodenToysPictureObjectUnrouted() {
+        router.routeDelete(deleteEvent("lego-uploads-sandbox", "lego/wooden-toys/images/blt1/bltA-ferry.jpg"));
 
         verifyNoInteractions(kafkaTemplate);
     }
