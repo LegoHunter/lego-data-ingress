@@ -345,22 +345,45 @@ Where they run: SANDBOX (both `APPLY`), DEV (both `DRY_RUN`), PROD (off until th
 
 S3 upload events arrive on Kafka (one topic per upload type, per environment). A photo is filed by its `uuid`
 keyword onto an existing inventory item. A photo that cannot be filed is moved to `photos/rejected/` with the
-reason logged as `photo.process.rejected`: no `uuid` or `bl` keyword, a uuid that matches no inventory item
-(HOMELAB-97; it used to create a bare item), an unknown catalog number, a `bl` keyword that names another
-BrickLink item than the one the item is linked to, an unreadable image, a file that is not a JPEG, a file
-over the upload limit, or a conflict under the sealed / built-once rules below.
+reason logged as `photo.process.rejected`: no `uuid` keyword, neither a `bl` nor an `lwt` keyword, a uuid
+that matches no inventory item (HOMELAB-97; it used to create a bare item), an unknown catalog number or
+wooden toy key, a `bl` or `lwt` keyword that names another entry than the one the item is linked to in that
+catalog, an unreadable image, a file that is not a JPEG, a file over the upload limit, or a conflict under
+the sealed / built-once rules below.
 
-**A photo never changes which catalog link is the item's primary one (HOMELAB-167).** An item has exactly
-one primary catalog link, and the database refuses a second (`uq_iieci_one_primary_per_item`).
+**A photo names the catalog entry of its item with one or both of two keywords (HOMELAB-168).**
 
-- The item is already linked to the `bl` item: nothing changes.
-- The item has no link yet: the `bl` item becomes its primary link.
-- The item's primary link belongs to another catalog (a wooden toys catalog entry, for one): the `bl` item
-  is added as a secondary link.
-- The item is linked to a different BrickLink item, as primary or secondary: the photo is rejected. It used
-  to add a second primary link. Correct the keyword, or change the item's link first
-  (`PUT /api/v1/inventory/{itemInventoryId}/catalog-links/{externalCatalogItemId}/primary` in
-  `lego-data-service` moves the primary role between an item's existing links).
+| Keyword | Names | Example |
+|---|---|---|
+| `bl` | A BrickLink item, by its item number. | `bl:7750-1` |
+| `lwt` ("Lego Wooden Toy") | An entry of the LEGO wooden toys catalog (service `LEGO`, item type `W`), by its entry key. The Product Number is not accepted: several toys share one. | `lwt:330-train-1943` |
+
+A photo of a wooden toy that BrickLink also lists may carry both. The stored object's key starts with the
+`lwt` value when the photo has one, and with the `bl` value otherwise: `<key>/<uuid>/<md5>.jpg`. The log
+lines of a photo carry `bricklink` and `lwt` in their context.
+
+**An item has exactly one primary catalog link (HOMELAB-167),** and the database refuses a second
+(`uq_iieci_one_primary_per_item`). What a photo does to the links:
+
+- **`lwt`:** the wooden entry is what the item is, so it is the primary link.
+  - The item is already linked to it as primary, which is the normal case after intake: nothing changes.
+  - The item has no link yet: the wooden entry becomes its primary link.
+  - The item's primary link is a BrickLink item: the wooden entry takes the primary role and the BrickLink
+    link becomes secondary. The log line `photo.catalog.primary.changed` records it.
+  - The item is linked to a different wooden entry: the photo is rejected.
+- **`bl`:** a photo never changes which link is primary on the strength of a `bl` keyword.
+  - The item is already linked to the `bl` item: nothing changes.
+  - The item has no link yet, and the photo has no `lwt`: the `bl` item becomes its primary link.
+  - The item's primary link is a wooden toys catalog entry, or the photo names one with `lwt`: the `bl`
+    item is added as a secondary link.
+  - The item is linked to a different BrickLink item, as primary or secondary: the photo is rejected.
+
+For a rejected photo, correct the keyword, or change the item's link first
+(`PUT /api/v1/inventory/{itemInventoryId}/catalog-links/{externalCatalogItemId}/primary` in
+`lego-data-service` moves the primary role between an item's existing links).
+
+The album of a wooden toy without a BrickLink link is titled with the item's description for now; the
+title and description from the wooden entry are HOMELAB-169.
 
 **A photo is stored exactly as uploaded (HOMELAB-99).** Ingestion no longer scales or re-encodes a photo: the
 bytes exported from the photo editor are the bytes kept in `lego-photos-<env>` and published to the image

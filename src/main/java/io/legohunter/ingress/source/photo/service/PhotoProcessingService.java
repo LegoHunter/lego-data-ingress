@@ -19,6 +19,7 @@ import io.legohunter.data.dao.ItemInventoryDao;
 import io.legohunter.data.dao.ItemInventoryExternalCatalogItemDao;
 import io.legohunter.data.dao.ItemInventoryPhotoDao;
 import io.legohunter.data.dto.ExternalCatalogItem;
+import io.legohunter.data.dto.ExternalService;
 import io.legohunter.data.dto.ItemInventory;
 import io.legohunter.data.dto.ItemInventoryExternalCatalogItem;
 import io.legohunter.data.dto.ItemInventoryPhoto;
@@ -46,7 +47,10 @@ public class PhotoProcessingService {
     private static final String PHOTO_UPLOAD_PREFIX = "photos/";
     private static final String REJECTED_PHOTO_PREFIX = "photos/rejected/";
     private static final String DUPLICATE_PHOTO_PREFIX = "photos/duplicate/";
-    private static final int BRICKLINK_SERVICE_ID = 2;
+    private static final Integer BRICKLINK_SERVICE_ID = ExternalService.Service.BRICKLINK.getExternalServiceId();
+    private static final Integer LEGO_SERVICE_ID = ExternalService.Service.LEGO.getExternalServiceId();
+    /** The item type of a wooden toys catalog entry. */
+    private static final String WOODEN_TOY_ITEM_TYPE = "W";
 
     private final S3Service s3Service;
     private final io.legohunter.data.dao.PhotoUploadBatchDao photoUploadBatchDao;
@@ -283,25 +287,29 @@ public class PhotoProcessingService {
 
         MDC.put("uuid", uuid);
 
-        String bricklinkItemNumber;
+        // A photo names the catalog entry of its item with the bl keyword (a BrickLink item), the lwt
+        // keyword (a wooden toys catalog entry), or both. The wooden entry, when named, is what the item is.
+        String bricklinkItemNumber =
+                metadata.externalItemNumberOptional().orElse(null);
+        String woodenToyKey =
+                metadata.woodenToyKeyOptional().orElse(null);
 
-        try {
-            bricklinkItemNumber =
-                    metadata.requireExternalItemNumber();
-        } catch (Exception e) {
+        if (bricklinkItemNumber == null && woodenToyKey == null) {
             throw new RejectedPhotoUploadException(
-                    "Photo metadata is missing required external item number for [%s]"
-                            .formatted(originalFilename),
-                    e
+                    "Photo [%s] names no catalog entry; add the bl keyword for a BrickLink item or the lwt keyword for a wooden toy"
+                            .formatted(originalFilename)
             );
         }
 
-        MDC.put("bricklink", bricklinkItemNumber);
+        // Set or cleared, so a photo never logs the keyword of the photo processed before it on this thread.
+        putOrRemoveMdc("bricklink", bricklinkItemNumber);
+        putOrRemoveMdc("lwt", woodenToyKey);
 
         log.info(
-                "photo.metadata.extracted uuid={} bricklink={} filename={}",
+                "photo.metadata.extracted uuid={} bricklink={} lwt={} filename={}",
                 uuid,
                 bricklinkItemNumber,
+                woodenToyKey,
                 normalizedFileName
         );
 
@@ -407,20 +415,40 @@ public class PhotoProcessingService {
         // FIND EXTERNAL ITEM
         // =========================================================
 
-        ExternalCatalogItem externalCatalogItem =
-                externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(
-                                BRICKLINK_SERVICE_ID,
-                                bricklinkItemNumber
-                        )
-                        .orElseThrow(() ->
-                                new RejectedPhotoUploadException(
-                                        "Bricklink item number [%s] extracted from photo [%s] was not found"
-                                                .formatted(
-                                                        bricklinkItemNumber,
-                                                        originalFilename
-                                                )
+        ExternalCatalogItem woodenCatalogItem =
+                woodenToyKey == null
+                        ? null
+                        : externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(
+                                        LEGO_SERVICE_ID,
+                                        woodenToyKey
                                 )
-                        );
+                                .filter(entry -> WOODEN_TOY_ITEM_TYPE.equals(entry.getItemTypeCode()))
+                                .orElseThrow(() ->
+                                        new RejectedPhotoUploadException(
+                                                "Wooden toy [%s] named by the lwt keyword on photo [%s] was not found in the wooden toys catalog; the keyword takes the entry's key, not its Product Number"
+                                                        .formatted(
+                                                                woodenToyKey,
+                                                                originalFilename
+                                                        )
+                                        )
+                                );
+
+        ExternalCatalogItem bricklinkCatalogItem =
+                bricklinkItemNumber == null
+                        ? null
+                        : externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(
+                                        BRICKLINK_SERVICE_ID,
+                                        bricklinkItemNumber
+                                )
+                                .orElseThrow(() ->
+                                        new RejectedPhotoUploadException(
+                                                "Bricklink item number [%s] extracted from photo [%s] was not found"
+                                                        .formatted(
+                                                                bricklinkItemNumber,
+                                                                originalFilename
+                                                        )
+                                        )
+                                );
 
         boolean replaceExistingPhoto =
                 existingLogicalPhoto.isPresent();
@@ -441,10 +469,10 @@ public class PhotoProcessingService {
 
         ItemInventory existingItem = existingItemInventory.orElseThrow();
 
-        // An item is linked to one BrickLink item at most. A bl keyword naming another one contradicts
-        // what the item is: reject the photo, as a tagging mistake, before anything is uploaded.
-        rejectIfLinkedToAnotherBricklinkItem(
-                existingItem.getExternalCatalogItems(), externalCatalogItem, bricklinkItemNumber, originalFilename);
+        // An item is linked to one BrickLink item and one wooden toys entry at most. A keyword naming another
+        // one contradicts what the item is: reject the photo, as a tagging mistake, before anything is uploaded.
+        rejectIfLinkedToAnotherEntryOfTheSameCatalog(
+                existingItem.getExternalCatalogItems(), woodenCatalogItem, bricklinkCatalogItem, originalFilename);
 
         // The sealed and built-once rules across all of the item's photos. A conflict rejects this photo
         // before anything is uploaded; the rules are checked again under the item's row lock when it is written.
@@ -501,7 +529,7 @@ public class PhotoProcessingService {
 
         String destinationKey =
                 buildKey(
-                        bricklinkItemNumber,
+                        woodenToyKey != null ? woodenToyKey : bricklinkItemNumber,
                         uuid,
                         md5
                 );
@@ -577,14 +605,10 @@ public class PhotoProcessingService {
                     );
 
             ItemInventory persistedItem = itemInventoryDao.upsert(lockedItem);
-            // An item has exactly one primary catalog link, and a photo never changes which one it is.
-            // An existing link stays as it is; a new one is primary only when the item has none yet.
-            rejectIfLinkedToAnotherBricklinkItem(
+            rejectIfLinkedToAnotherEntryOfTheSameCatalog(
                     itemInventoryExternalCatalogItemDao.findByItemInventoryId(persistedItem.getItemInventoryId()),
-                    externalCatalogItem, bricklinkItemNumber, originalFilename);
-            itemInventoryExternalCatalogItemDao.link(
-                    persistedItem.getItemInventoryId(),
-                    externalCatalogItem.getExternalCatalogItemId());
+                    woodenCatalogItem, bricklinkCatalogItem, originalFilename);
+            linkCatalogEntries(persistedItem.getItemInventoryId(), woodenCatalogItem, bricklinkCatalogItem);
 
             log.info(
                     "photo.db.inventory.upsert uuid={} id={} newOrUsed={} sealed={} builtOnce={}",
@@ -813,31 +837,82 @@ public class PhotoProcessingService {
      * photo is not judged against its own earlier values. Throws a rejection when the photo conflicts.
      */
     /**
-     * Rejects a photo whose bl keyword names a BrickLink item other than the one the item is already
-     * linked to, as its primary or as a secondary link. Links to other catalogs are not looked at: an
-     * item identified by another catalog may carry one BrickLink item beside it.
+     * Links the item to the catalog entries the photo names, keeping the rule that an item has exactly
+     * one primary link.
+     *
+     * <p>A wooden toys entry is what the item is, so it is the primary link: it is added as primary when
+     * the item has no link yet, and takes the primary role over when the item was identified by its
+     * BrickLink item until now. The BrickLink item named beside it is a secondary link.
+     *
+     * <p>A photo that names a BrickLink item only never changes which link is primary: an existing link
+     * stays as it is, and a new one is primary only when the item has none yet.
      */
-    private static void rejectIfLinkedToAnotherBricklinkItem(
+    private void linkCatalogEntries(
+            Integer itemInventoryId,
+            ExternalCatalogItem woodenCatalogItem,
+            ExternalCatalogItem bricklinkCatalogItem
+    ) {
+        if (woodenCatalogItem != null) {
+            Integer woodenId = woodenCatalogItem.getExternalCatalogItemId();
+            ItemInventoryExternalCatalogItem woodenLink =
+                    itemInventoryExternalCatalogItemDao.link(itemInventoryId, woodenId);
+            if (woodenLink == null || !Boolean.TRUE.equals(woodenLink.getPrimary())) {
+                itemInventoryExternalCatalogItemDao.makePrimary(itemInventoryId, woodenId);
+                log.info(
+                        "photo.catalog.primary.changed id={} primary=lwt:{} reason=the lwt keyword names what the item is",
+                        itemInventoryId,
+                        woodenCatalogItem.getExternalItemKey()
+                );
+            }
+        }
+        if (bricklinkCatalogItem != null) {
+            itemInventoryExternalCatalogItemDao.link(itemInventoryId, bricklinkCatalogItem.getExternalCatalogItemId());
+        }
+    }
+
+    /**
+     * Rejects a photo whose keyword names another entry than the one the item is already linked to in
+     * that catalog: a bl keyword against the item's BrickLink item, an lwt keyword against the item's
+     * wooden toys entry. A link counts whether it is primary or secondary. Links to the other catalog
+     * are not looked at: a wooden toy may carry one BrickLink item beside its wooden entry.
+     */
+    private static void rejectIfLinkedToAnotherEntryOfTheSameCatalog(
             java.util.Collection<ItemInventoryExternalCatalogItem> links,
-            ExternalCatalogItem keywordItem,
-            String bricklinkItemNumber,
+            ExternalCatalogItem woodenCatalogItem,
+            ExternalCatalogItem bricklinkCatalogItem,
             String originalFilename
     ) {
         if (links == null) {
             return;
         }
-        links.stream()
+        if (woodenCatalogItem != null) {
+            otherEntryOfTheSameCatalog(links, woodenCatalogItem).ifPresent(linked -> {
+                throw new RejectedPhotoUploadException(
+                        "Wooden toy [%s] on photo [%s] is not the item's wooden toy [%s]; correct the lwt keyword, or change the item's catalog link first"
+                                .formatted(woodenCatalogItem.getExternalItemKey(), originalFilename, linked.getExternalItemKey())
+                );
+            });
+        }
+        if (bricklinkCatalogItem != null) {
+            otherEntryOfTheSameCatalog(links, bricklinkCatalogItem).ifPresent(linked -> {
+                throw new RejectedPhotoUploadException(
+                        "Bricklink item number [%s] on photo [%s] is not the item's BrickLink item [%s]; correct the bl keyword, or change the item's catalog link first"
+                                .formatted(bricklinkCatalogItem.getExternalItemKey(), originalFilename, linked.getExternalItemKey())
+                );
+            });
+        }
+    }
+
+    private static Optional<ExternalCatalogItem> otherEntryOfTheSameCatalog(
+            java.util.Collection<ItemInventoryExternalCatalogItem> links,
+            ExternalCatalogItem keywordItem
+    ) {
+        return links.stream()
                 .map(ItemInventoryExternalCatalogItem::getExternalCatalogItem)
                 .filter(Objects::nonNull)
-                .filter(linked -> Objects.equals(linked.getExternalServiceId(), BRICKLINK_SERVICE_ID))
+                .filter(linked -> Objects.equals(linked.getExternalServiceId(), keywordItem.getExternalServiceId()))
                 .filter(linked -> !Objects.equals(linked.getExternalCatalogItemId(), keywordItem.getExternalCatalogItemId()))
-                .findFirst()
-                .ifPresent(linked -> {
-                    throw new RejectedPhotoUploadException(
-                            "Bricklink item number [%s] on photo [%s] is not the item's BrickLink item [%s]; correct the bl keyword, or change the item's catalog link first"
-                                    .formatted(bricklinkItemNumber, originalFilename, linked.getExternalItemKey())
-                    );
-                });
+                .findFirst();
     }
 
     private PhotoKeywordRules.Outcome keywordOutcome(
@@ -881,14 +956,22 @@ public class PhotoProcessingService {
         return outcome;
     }
 
+    private static void putOrRemoveMdc(String key, String value) {
+        if (value == null) {
+            MDC.remove(key);
+        } else {
+            MDC.put(key, value);
+        }
+    }
+
     private String buildKey(
-            String bricklinkItemNumber,
+            String catalogKey,
             String uuid,
             String md5
     ) {
 
         return "%s/%s/%s.jpg".formatted(
-                bricklinkItemNumber,
+                catalogKey,
                 uuid,
                 md5
         );
