@@ -100,6 +100,32 @@ class BricklinkListingCreateSafetyServiceTest {
         assertThat(result.statusCode()).isEqualTo("MISSING_BRICKLINK_COLOR_ID");
     }
 
+    @Test
+    void blocksACatalogItemOfAnotherCatalogThanBricklink() {
+        // A LEGO wooden toys catalog entry: valid in every other respect, and "W" would even pass as
+        // an item type. Only its catalog says it is not a BrickLink item.
+        MarketplaceListing woodenListing = listing();
+        woodenListing.getExternalCatalogItem().setExternalServiceId(1);
+        woodenListing.getExternalCatalogItem().setExternalItemKey("1735-locomotive-1958");
+        woodenListing.getExternalCatalogItem().setItemTypeCode("W");
+
+        BricklinkListingCreateSafetyResult result = service.verify(
+                properties(false),
+                woodenListing,
+                bricklinkListing(),
+                itemInventory(),
+                request(false)
+        );
+
+        assertThat(result.allowed()).isFalse();
+        assertThat(result.statusCode()).isEqualTo("CATALOG_ITEM_NOT_BRICKLINK");
+
+        MarketplaceListing noCatalogService = listing();
+        noCatalogService.getExternalCatalogItem().setExternalServiceId(null);
+        assertThat(service.verify(properties(false), noCatalogService, bricklinkListing(), itemInventory(), request(false)).statusCode())
+                .isEqualTo("CATALOG_ITEM_NOT_BRICKLINK");
+    }
+
     private BricklinkMarketplaceSyncProperties properties(boolean production) {
         BricklinkMarketplaceSyncProperties properties = new BricklinkMarketplaceSyncProperties();
         properties.setProduction(production);
