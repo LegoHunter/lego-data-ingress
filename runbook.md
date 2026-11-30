@@ -346,8 +346,21 @@ Where they run: SANDBOX (both `APPLY`), DEV (both `DRY_RUN`), PROD (off until th
 S3 upload events arrive on Kafka (one topic per upload type, per environment). A photo is filed by its `uuid`
 keyword onto an existing inventory item. A photo that cannot be filed is moved to `photos/rejected/` with the
 reason logged as `photo.process.rejected`: no `uuid` or `bl` keyword, a uuid that matches no inventory item
-(HOMELAB-97; it used to create a bare item), an unknown catalog number, an unreadable image, a file that is
-not a JPEG, a file over the upload limit, or a conflict under the sealed / built-once rules below.
+(HOMELAB-97; it used to create a bare item), an unknown catalog number, a `bl` keyword that names another
+BrickLink item than the one the item is linked to, an unreadable image, a file that is not a JPEG, a file
+over the upload limit, or a conflict under the sealed / built-once rules below.
+
+**A photo never changes which catalog link is the item's primary one (HOMELAB-167).** An item has exactly
+one primary catalog link, and the database refuses a second (`uq_iieci_one_primary_per_item`).
+
+- The item is already linked to the `bl` item: nothing changes.
+- The item has no link yet: the `bl` item becomes its primary link.
+- The item's primary link belongs to another catalog (a wooden toys catalog entry, for one): the `bl` item
+  is added as a secondary link.
+- The item is linked to a different BrickLink item, as primary or secondary: the photo is rejected. It used
+  to add a second primary link. Correct the keyword, or change the item's link first
+  (`PUT /api/v1/inventory/{itemInventoryId}/catalog-links/{externalCatalogItemId}/primary` in
+  `lego-data-service` moves the primary role between an item's existing links).
 
 **A photo is stored exactly as uploaded (HOMELAB-99).** Ingestion no longer scales or re-encodes a photo: the
 bytes exported from the photo editor are the bytes kept in `lego-photos-<env>` and published to the image

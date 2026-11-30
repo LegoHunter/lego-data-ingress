@@ -737,7 +737,7 @@ class PhotoProcessingServiceTest {
         verify(s3Service).copyObject("lego-uploads-sandbox", "photos/typo.jpg", "lego-uploads-sandbox", "photos/rejected/typo.jpg");
         verify(s3Service).deleteObject("lego-uploads-sandbox", "photos/typo.jpg");
         verify(itemInventoryDao, never()).upsert(any(ItemInventory.class));
-        verify(itemInventoryExternalCatalogItemDao, never()).upsert(any());
+        verify(itemInventoryExternalCatalogItemDao, never()).link(any(), any());
         verify(itemInventoryPhotoDao, never()).insertPhoto(
                 any(), any(), any(), any(), any(), any(), anyLong(), anyBoolean(), any(), any(PhotoStatus.class));
         verify(photoMetricsService).incrementFailed("event");
@@ -765,6 +765,74 @@ class PhotoProcessingServiceTest {
         when(itemInventoryDao.findByUuid("uuid-1")).thenReturn(Optional.of(item));
         lenient().when(externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(BRICKLINK_SERVICE_ID, "3001"))
                 .thenReturn(Optional.of(externalCatalogItem(123)));
+    }
+
+    // ---- One primary catalog link per item: a photo adds a link, it never changes the primary one ----
+
+    private static io.legohunter.data.dto.ItemInventoryExternalCatalogItem linkTo(
+            int catalogItemId, int serviceId, String key, boolean primary) {
+        return io.legohunter.data.dto.ItemInventoryExternalCatalogItem.builder()
+                .itemInventoryId(999)
+                .externalCatalogItemId(catalogItemId)
+                .primary(primary)
+                .externalCatalogItem(ExternalCatalogItem.builder()
+                        .externalCatalogItemId(catalogItemId)
+                        .externalServiceId(serviceId)
+                        .externalItemKey(key)
+                        .build())
+                .build();
+    }
+
+    @Test
+    void process_linksTheItemWithoutDecidingWhichLinkIsPrimary() {
+        ItemInventory item = intakeItem();
+        // The item is a wooden toy: its identity is the wooden toys catalog entry (service LEGO).
+        item.setExternalCatalogItems(java.util.Set.of(linkTo(500, 1, "1735-locomotive-1958", true)));
+        ImageMetadata metadata = new ImageMetadata("uuid-1", "3001", null, null, null, null, null, null,
+                null, "uuid:uuid-1; bl:3001");
+        arrangeNewPhoto("photos/wooden.jpg", metadata, item);
+
+        service.process(new PhotoUploadEvent("lego-uploads-sandbox", "photos/wooden.jpg"));
+
+        // link() leaves an existing link alone and adds a new one as secondary when the item has a primary.
+        verify(itemInventoryExternalCatalogItemDao).link(999, 123);
+        verify(itemInventoryExternalCatalogItemDao, never()).upsert(any());
+        verify(itemInventoryExternalCatalogItemDao, never()).insert(any());
+        verify(itemInventoryExternalCatalogItemDao, never()).makePrimary(any(), any());
+        verify(photoMetricsService, never()).incrementFailed(any());
+    }
+
+    @Test
+    void process_rejectsABlKeywordThatNamesAnotherBricklinkItemThanTheItemIsLinkedTo() {
+        ItemInventory item = intakeItem();
+        item.setExternalCatalogItems(java.util.Set.of(linkTo(777, BRICKLINK_SERVICE_ID, "7750-1", true)));
+        ImageMetadata metadata = new ImageMetadata("uuid-1", "3001", null, null, null, null, null, null,
+                null, "uuid:uuid-1; bl:3001");
+        arrangeNewPhoto("photos/mistagged.jpg", metadata, item);
+
+        service.process(new PhotoUploadEvent("lego-uploads-sandbox", "photos/mistagged.jpg"));
+
+        verify(s3Service).copyObject("lego-uploads-sandbox", "photos/mistagged.jpg", "lego-uploads-sandbox", "photos/rejected/mistagged.jpg");
+        verify(s3Service, never()).putObject(any(), any(), any(), anyLong(), any());
+        verify(itemInventoryDao, never()).upsert(any(ItemInventory.class));
+        verify(itemInventoryExternalCatalogItemDao, never()).link(any(), any());
+        verify(photoMetricsService).incrementFailed("event");
+    }
+
+    @Test
+    void process_rejectsABlKeywordThatNamesAnotherBricklinkItemThanASecondaryLink() {
+        ItemInventory item = intakeItem();
+        item.setExternalCatalogItems(java.util.Set.of(
+                linkTo(500, 1, "1735-locomotive-1958", true),
+                linkTo(777, BRICKLINK_SERVICE_ID, "1735", false)));
+        ImageMetadata metadata = new ImageMetadata("uuid-1", "3001", null, null, null, null, null, null,
+                null, "uuid:uuid-1; bl:3001");
+        arrangeNewPhoto("photos/mistagged2.jpg", metadata, item);
+
+        service.process(new PhotoUploadEvent("lego-uploads-sandbox", "photos/mistagged2.jpg"));
+
+        verify(s3Service).copyObject("lego-uploads-sandbox", "photos/mistagged2.jpg", "lego-uploads-sandbox", "photos/rejected/mistagged2.jpg");
+        verify(itemInventoryExternalCatalogItemDao, never()).link(any(), any());
     }
 
     private ItemInventoryPhoto storedPhoto(int id, String fileName, Boolean sealedKeyword, Boolean builtOnceKeyword) {
