@@ -258,6 +258,9 @@ belongs to that request, and the attempt counts.
 Safety-check codes you may see:
 - **Local create checks:** `LISTING_NOT_DRAFT`, `REMOTE_INVENTORY_ALREADY_EXISTS`, `INVENTORY_NOT_SELLABLE`,
   `MISSING_BRICKLINK_COLOR_ID`, `REQUEST_PRICE_MISMATCH`, `NON_PROD_PUBLIC_VISIBILITY_FORBIDDEN`, `REMARKS_TOO_LONG`, …
+  `CATALOG_ITEM_NOT_BRICKLINK`: the listing's catalog item belongs to another catalog, such as LEGO's wooden
+  toys catalog. A lot is created only from a BrickLink catalog item; point the listing at the toy's BrickLink
+  item, or leave it off BrickLink if BrickLink does not list it.
 - **Remote checks:** `REMOTE_NOT_STOCKROOM`, `REMOTE_STOCKROOM_MISMATCH`, `REMOTE_SYSTEM_BLOCK_MISSING`,
   `REMOTE_SYSTEM_BLOCK_ENV_MISMATCH`, `REMOTE_SYSTEM_BLOCK_LISTING_MISMATCH`, `REMOTE_SYSTEM_BLOCK_INVENTORY_MISMATCH`.
 - **Store search before a create:** `REMOTE_LOT_EXISTS_FOR_ITEM` (the item already has a lot under another
@@ -755,7 +758,7 @@ DEV and PROD each publish to their own Flickr account.
 | Endpoint | Does |
 | --- | --- |
 | `GET /internal/bricklink/pricing/maintenance-report` | Crawl queue by state and the latest failed attempts |
-| `GET /internal/bricklink/pricing/data-quality-report` | Priceable listings missing condition, completeness, catalog item, item number or type, BrickLink `idItem`, or box/instructions grade |
+| `GET /internal/bricklink/pricing/data-quality-report` | Priceable listings missing condition, completeness, catalog item, item number or type, BrickLink `idItem`, or box/instructions grade. A catalog item of another catalog than BrickLink counts as a missing catalog item: such a listing is never on the want list, crawled or priced |
 | `POST /internal/bricklink/inventory/reconciliation` | Run the reconciliation now (404 when off) |
 | `POST /internal/bricklink/inventory/lot-audit` | Run the lot audit now (404 when off) |
 | `POST /internal/bricklink/marketplace-sync/description-backfill?apply=false` | See above |

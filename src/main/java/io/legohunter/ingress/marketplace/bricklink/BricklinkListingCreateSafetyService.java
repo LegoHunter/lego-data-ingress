@@ -72,6 +72,12 @@ class BricklinkListingCreateSafetyService {
             return blocked("MISSING_BRICKLINK_CATALOG_ITEM", "Marketplace listing must have a BrickLink catalog item before listing creation");
         }
         ExternalCatalogItem catalogItem = listing.getExternalCatalogItem();
+        // The lot is created from this item's type and number, which mean something only in
+        // BrickLink's catalog. An entry of another catalog (LEGO's wooden toys, for one) has a key
+        // of its own that could name a different BrickLink item, or none.
+        if (!properties.getBricklinkExternalServiceId().equals(catalogItem.getExternalServiceId())) {
+            return blocked("CATALOG_ITEM_NOT_BRICKLINK", "Marketplace listing's catalog item belongs to another catalog than BrickLink; a BrickLink lot is created only from a BrickLink catalog item");
+        }
         if (blank(catalogItem.getExternalItemKey())) {
             return blocked("MISSING_BRICKLINK_ITEM_NUMBER", "BrickLink catalog item number is required before listing creation");
         }
