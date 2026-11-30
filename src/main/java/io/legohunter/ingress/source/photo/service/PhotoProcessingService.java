@@ -441,6 +441,11 @@ public class PhotoProcessingService {
 
         ItemInventory existingItem = existingItemInventory.orElseThrow();
 
+        // An item is linked to one BrickLink item at most. A bl keyword naming another one contradicts
+        // what the item is: reject the photo, as a tagging mistake, before anything is uploaded.
+        rejectIfLinkedToAnotherBricklinkItem(
+                existingItem.getExternalCatalogItems(), externalCatalogItem, bricklinkItemNumber, originalFilename);
+
         // The sealed and built-once rules across all of the item's photos. A conflict rejects this photo
         // before anything is uploaded; the rules are checked again under the item's row lock when it is written.
         PhotoKeywordRules.Outcome keywordOutcome =
@@ -572,11 +577,14 @@ public class PhotoProcessingService {
                     );
 
             ItemInventory persistedItem = itemInventoryDao.upsert(lockedItem);
-            itemInventoryExternalCatalogItemDao.upsert(ItemInventoryExternalCatalogItem.builder()
-                    .itemInventoryId(persistedItem.getItemInventoryId())
-                    .externalCatalogItemId(externalCatalogItem.getExternalCatalogItemId())
-                    .primary(true)
-                    .build());
+            // An item has exactly one primary catalog link, and a photo never changes which one it is.
+            // An existing link stays as it is; a new one is primary only when the item has none yet.
+            rejectIfLinkedToAnotherBricklinkItem(
+                    itemInventoryExternalCatalogItemDao.findByItemInventoryId(persistedItem.getItemInventoryId()),
+                    externalCatalogItem, bricklinkItemNumber, originalFilename);
+            itemInventoryExternalCatalogItemDao.link(
+                    persistedItem.getItemInventoryId(),
+                    externalCatalogItem.getExternalCatalogItemId());
 
             log.info(
                     "photo.db.inventory.upsert uuid={} id={} newOrUsed={} sealed={} builtOnce={}",
@@ -804,6 +812,34 @@ public class PhotoProcessingService {
      * Applies the sealed and built-once rules to this photo against the item's other stored photos. A re-uploaded
      * photo is not judged against its own earlier values. Throws a rejection when the photo conflicts.
      */
+    /**
+     * Rejects a photo whose bl keyword names a BrickLink item other than the one the item is already
+     * linked to, as its primary or as a secondary link. Links to other catalogs are not looked at: an
+     * item identified by another catalog may carry one BrickLink item beside it.
+     */
+    private static void rejectIfLinkedToAnotherBricklinkItem(
+            java.util.Collection<ItemInventoryExternalCatalogItem> links,
+            ExternalCatalogItem keywordItem,
+            String bricklinkItemNumber,
+            String originalFilename
+    ) {
+        if (links == null) {
+            return;
+        }
+        links.stream()
+                .map(ItemInventoryExternalCatalogItem::getExternalCatalogItem)
+                .filter(Objects::nonNull)
+                .filter(linked -> Objects.equals(linked.getExternalServiceId(), BRICKLINK_SERVICE_ID))
+                .filter(linked -> !Objects.equals(linked.getExternalCatalogItemId(), keywordItem.getExternalCatalogItemId()))
+                .findFirst()
+                .ifPresent(linked -> {
+                    throw new RejectedPhotoUploadException(
+                            "Bricklink item number [%s] on photo [%s] is not the item's BrickLink item [%s]; correct the bl keyword, or change the item's catalog link first"
+                                    .formatted(bricklinkItemNumber, originalFilename, linked.getExternalItemKey())
+                    );
+                });
+    }
+
     private PhotoKeywordRules.Outcome keywordOutcome(
             ItemInventory existingItem,
             Optional<ItemInventoryPhoto> existingLogicalPhoto,
