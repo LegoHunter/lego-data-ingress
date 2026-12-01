@@ -14,6 +14,7 @@ import io.legohunter.ingress.source.photo.model.PhotoUploadEvent;
 import io.legohunter.ingress.util.exception.Unchecked;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import io.legohunter.data.dao.AmbiguousCatalogItemException;
 import io.legohunter.data.dao.ExternalCatalogItemDao;
 import io.legohunter.data.dao.ItemInventoryDao;
 import io.legohunter.data.dao.ItemInventoryExternalCatalogItemDao;
@@ -293,6 +294,10 @@ public class PhotoProcessingService {
                 metadata.externalItemNumberOptional().orElse(null);
         String woodenToyKey =
                 metadata.woodenToyKeyOptional().orElse(null);
+        // BrickLink numbers each item type on its own, so one number can name a set and a gear item. The
+        // optional type keyword says which item type the bl number belongs to.
+        String bricklinkItemTypeCode =
+                metadata.externalItemTypeCodeOptional().orElse(null);
 
         if (bricklinkItemNumber == null && woodenToyKey == null) {
             throw new RejectedPhotoUploadException(
@@ -306,9 +311,10 @@ public class PhotoProcessingService {
         putOrRemoveMdc("lwt", woodenToyKey);
 
         log.info(
-                "photo.metadata.extracted uuid={} bricklink={} lwt={} filename={}",
+                "photo.metadata.extracted uuid={} bricklink={} type={} lwt={} filename={}",
                 uuid,
                 bricklinkItemNumber,
+                bricklinkItemTypeCode,
                 woodenToyKey,
                 normalizedFileName
         );
@@ -436,19 +442,7 @@ public class PhotoProcessingService {
         ExternalCatalogItem bricklinkCatalogItem =
                 bricklinkItemNumber == null
                         ? null
-                        : externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(
-                                        BRICKLINK_SERVICE_ID,
-                                        bricklinkItemNumber
-                                )
-                                .orElseThrow(() ->
-                                        new RejectedPhotoUploadException(
-                                                "Bricklink item number [%s] extracted from photo [%s] was not found"
-                                                        .formatted(
-                                                                bricklinkItemNumber,
-                                                                originalFilename
-                                                        )
-                                        )
-                                );
+                        : findBricklinkCatalogItem(bricklinkItemNumber, bricklinkItemTypeCode, originalFilename);
 
         boolean replaceExistingPhoto =
                 existingLogicalPhoto.isPresent();
@@ -867,6 +861,63 @@ public class PhotoProcessingService {
         }
         if (bricklinkCatalogItem != null) {
             itemInventoryExternalCatalogItemDao.link(itemInventoryId, bricklinkCatalogItem.getExternalCatalogItemId());
+        }
+    }
+
+    /**
+     * The BrickLink item a photo names with its bl keyword, of the item type its type keyword gives.
+     *
+     * <p>A number that one item type uses needs no type keyword. A number that several item types share is
+     * rejected without one: nothing here prefers a set over a gear item.
+     */
+    private ExternalCatalogItem findBricklinkCatalogItem(
+            String bricklinkItemNumber,
+            String bricklinkItemTypeCode,
+            String originalFilename
+    ) {
+        if (bricklinkItemTypeCode != null) {
+            return externalCatalogItemDao.findByExternalServiceIdAndItemTypeCodeAndExternalItemKey(
+                            BRICKLINK_SERVICE_ID,
+                            bricklinkItemTypeCode,
+                            bricklinkItemNumber
+                    )
+                    .orElseThrow(() ->
+                            new RejectedPhotoUploadException(
+                                    "Bricklink item number [%s] of item type [%s] named by the bl and type keywords on photo [%s] was not found; the type keyword takes S (set), G (gear) or B (book)"
+                                            .formatted(
+                                                    bricklinkItemNumber,
+                                                    bricklinkItemTypeCode,
+                                                    originalFilename
+                                            )
+                            )
+                    );
+        }
+
+        try {
+            return externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(
+                            BRICKLINK_SERVICE_ID,
+                            bricklinkItemNumber
+                    )
+                    .orElseThrow(() ->
+                            new RejectedPhotoUploadException(
+                                    "Bricklink item number [%s] extracted from photo [%s] was not found"
+                                            .formatted(
+                                                    bricklinkItemNumber,
+                                                    originalFilename
+                                            )
+                            )
+                    );
+        } catch (AmbiguousCatalogItemException e) {
+            throw new RejectedPhotoUploadException(
+                    "Bricklink item number [%s] on photo [%s] is used by more than one item type: %s; add the type keyword to say which one, for example type:%s"
+                            .formatted(
+                                    bricklinkItemNumber,
+                                    originalFilename,
+                                    e.describeCandidates(),
+                                    e.getCandidates().get(0).getItemTypeCode()
+                            ),
+                    e
+            );
         }
     }
 

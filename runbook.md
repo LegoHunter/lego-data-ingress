@@ -347,7 +347,7 @@ S3 upload events arrive on Kafka (one topic per upload type, per environment). A
 keyword onto an existing inventory item. A photo that cannot be filed is moved to `photos/rejected/` with the
 reason logged as `photo.process.rejected`: no `uuid` keyword, neither a `bl` nor an `lwt` keyword, a uuid
 that matches no inventory item (HOMELAB-97; it used to create a bare item), an unknown catalog number or
-wooden toy key, a `bl` or `lwt` keyword that names another entry than the one the item is linked to in that
+wooden toy key, a `bl` number that several item types share on a photo without a `type` keyword, a `bl` or `lwt` keyword that names another entry than the one the item is linked to in that
 catalog, an unreadable image, a file that is not a JPEG, a file over the upload limit, or a conflict under
 the sealed / built-once rules below.
 
@@ -357,6 +357,17 @@ the sealed / built-once rules below.
 |---|---|---|
 | `bl` | A BrickLink item, by its item number. | `bl:7750-1` |
 | `lwt` ("Lego Wooden Toy") | An entry of the LEGO wooden toys catalog (service `LEGO`, item type `W`), by its entry key. The Product Number is not accepted: several toys share one. | `lwt:330-train-1943` |
+| `type` (optional) | The BrickLink item type of the `bl` number: `S` set, `G` gear, `B` book. Read in any case. | `type:G` |
+
+**The `type` keyword (HOMELAB-186).** A catalog item is identified by service, item type and number.
+BrickLink numbers each item type on its own, so set `918-1` ("Space Transport") and gear item `918-1`
+("Chevrolet - Tanker BP") are different items.
+
+- A `bl` number that one item type uses needs no `type`. That is nearly every number.
+- A `bl` number that several item types share is rejected without `type`. The reason names the types, for
+  example `G (Chevrolet - Tanker BP); S (Space Transport)`. No type is preferred.
+- With `type`, the item of that type is used. A type that does not use the number is rejected.
+- `type` on a photo without `bl` is ignored.
 
 A photo of a wooden toy that BrickLink also lists may carry both. The stored object's key starts with the
 `lwt` value when the photo has one, and with the `bl` value otherwise: `<key>/<uuid>/<md5>.jpg`. The log
@@ -819,11 +830,13 @@ SELECT COUNT(*) FROM external_category WHERE external_service_id = 2;
 - **Rows BrickLink dropped stay.** When BrickLink changes an item's number, the new number arrives as a new row
   and the old row remains (`pulltrain3` next to `1735`). An item linked to the old row keeps that link; move it
   by hand to the new row. The 2026-11-30 reload left 97 such rows.
-- **An item number shared by two item types keeps only one row.** BrickLink numbers are unique within an item
-  type, and a row here is matched by number alone. So when a set and a gear item share a number, whichever file
-  row is processed last overwrites the other, type and name included. Eight numbers were affected on 2026-11-30:
-  `326-1`, `326-2`, `918-1`, `918-2`, `238`, `240`, `6112152` and `2210410`. After a load, check that no
-  inventory item is linked to one of them.
+- **An item number shared by two item types has one row per type (HOMELAB-186).** BrickLink numbers are
+  unique within an item type, and a row here is matched by service, item type and number
+  (`uq_external_catalog_item_service_type_key`, deployer changeset `2.14.0`). Eight numbers were shared on
+  2026-11-30: `326-1`, `326-2`, `918-1`, `918-2`, `238`, `240`, `6112152` and `2210410`.
+  - Before that changeset a row was matched by number alone, and the last file row processed overwrote the
+    other, type and name included. A reload after the changeset restores the overwritten rows.
+  - Intake and photos must name the item type for such a number (`itemTypeCode`, the `type` keyword).
 - The files carry names with HTML entities (`&#39;`) and Danish letters; both arrive correctly.
 
 ## Operating

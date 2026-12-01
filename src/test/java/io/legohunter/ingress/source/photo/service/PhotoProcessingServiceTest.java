@@ -933,6 +933,69 @@ class PhotoProcessingServiceTest {
         verify(photoMetricsService).incrementFailed("event");
     }
 
+    // ---- The type keyword: the item type of the bl number, for a number that several item types share ----
+
+    private static ImageMetadata typedMetadata(String bricklinkItemNumber, String itemTypeCode) {
+        return new ImageMetadata("uuid-1", bricklinkItemNumber, null, null, null, null, null, null,
+                null, null, null, itemTypeCode);
+    }
+
+    private static ExternalCatalogItem bricklinkItem(int id, String number, String itemTypeCode, String name) {
+        return ExternalCatalogItem.builder()
+                .externalCatalogItemId(id)
+                .externalServiceId(BRICKLINK_SERVICE_ID)
+                .externalItemKey(number)
+                .itemTypeCode(itemTypeCode)
+                .itemName(name)
+                .build();
+    }
+
+    @Test
+    void process_rejectsABricklinkNumberThatTwoItemTypesShareWhenThePhotoNamesNoType() {
+        ItemInventory item = intakeItem();
+        arrangeNewPhoto("photos/shared.jpg", typedMetadata("918-1", null), item);
+        when(externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(BRICKLINK_SERVICE_ID, "918-1"))
+                .thenThrow(new io.legohunter.data.dao.AmbiguousCatalogItemException("918-1", java.util.List.of(
+                        bricklinkItem(701, "918-1", "G", "Chevrolet - Tanker BP"),
+                        bricklinkItem(700, "918-1", "S", "Space Transport"))));
+
+        service.process(new PhotoUploadEvent("lego-uploads-sandbox", "photos/shared.jpg"));
+
+        // Neither item is preferred: the photo is set aside until its keywords say which one it shows.
+        verify(s3Service).copyObject("lego-uploads-sandbox", "photos/shared.jpg", "lego-uploads-sandbox", "photos/rejected/shared.jpg");
+        verify(s3Service, never()).putObject(any(), any(), any(), anyLong(), any());
+        verify(itemInventoryExternalCatalogItemDao, never()).link(any(), any());
+        verify(photoMetricsService).incrementFailed("event");
+    }
+
+    @Test
+    void process_theTypeKeywordSaysWhichItemASharedBricklinkNumberNames() {
+        ItemInventory item = intakeItem();
+        arrangeNewPhoto("photos/typed.jpg", typedMetadata("918-1", "S"), item);
+        when(externalCatalogItemDao.findByExternalServiceIdAndItemTypeCodeAndExternalItemKey(BRICKLINK_SERVICE_ID, "S", "918-1"))
+                .thenReturn(Optional.of(bricklinkItem(700, "918-1", "S", "Space Transport")));
+
+        service.process(new PhotoUploadEvent("lego-uploads-sandbox", "photos/typed.jpg"));
+
+        verify(itemInventoryExternalCatalogItemDao).link(999, 700);
+        verify(externalCatalogItemDao, never()).findByExternalServiceIdAndExternalItemKey(eq(BRICKLINK_SERVICE_ID), any());
+        verify(photoMetricsService, never()).incrementFailed(any());
+    }
+
+    @Test
+    void process_rejectsATypeKeywordWhoseItemTypeDoesNotUseTheNumber() {
+        ItemInventory item = intakeItem();
+        arrangeNewPhoto("photos/wrongtype.jpg", typedMetadata("918-1", "B"), item);
+        when(externalCatalogItemDao.findByExternalServiceIdAndItemTypeCodeAndExternalItemKey(BRICKLINK_SERVICE_ID, "B", "918-1"))
+                .thenReturn(Optional.empty());
+
+        service.process(new PhotoUploadEvent("lego-uploads-sandbox", "photos/wrongtype.jpg"));
+
+        verify(s3Service).copyObject("lego-uploads-sandbox", "photos/wrongtype.jpg", "lego-uploads-sandbox", "photos/rejected/wrongtype.jpg");
+        verify(itemInventoryExternalCatalogItemDao, never()).link(any(), any());
+        verify(photoMetricsService).incrementFailed("event");
+    }
+
     @Test
     void process_rejectsAWoodenToyKeywordThatNamesALegoEntryOfAnotherItemType() {
         ItemInventory item = intakeItem();
