@@ -128,6 +128,13 @@ final class LoadFakes {
         }
 
         @Override
+        public Optional<ExternalCatalogItem> findByExternalServiceIdAndItemTypeCodeAndExternalItemKey(
+                Integer serviceId, String itemTypeCode, String key) {
+            return findByExternalServiceIdAndExternalItemKey(serviceId, key)
+                    .filter(row -> itemTypeCode == null || itemTypeCode.equals(row.getItemTypeCode()));
+        }
+
+        @Override
         public Optional<ExternalCatalogItem> findByExternalServiceIdAndExternalUniqueKey(Integer serviceId, String uid) {
             return rows.values().stream()
                     .filter(row -> row.getExternalServiceId().equals(serviceId) && uid.equals(row.getExternalUniqueKey()))
