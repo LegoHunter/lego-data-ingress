@@ -100,6 +100,26 @@ class BricklinkListingCreateSafetyServiceTest {
         assertThat(result.statusCode()).isEqualTo("MISSING_BRICKLINK_COLOR_ID");
     }
 
+    /** A wooden toy is listed from its BrickLink "Toy, Early" item, which is gear and has no color (HOMELAB-172). */
+    @Test
+    void allowsAGearLotWithoutAColorAndCreatesItAsNotApplicable() {
+        MarketplaceListing gearListing = listing();
+        gearListing.getExternalCatalogItem().setItemTypeCode("G");
+        BricklinkMarketplaceListing withoutColor = bricklinkListing();
+        withoutColor.setColorId(null);
+
+        BricklinkListingCreateSafetyResult result = service.verify(
+                properties(true),
+                gearListing,
+                withoutColor,
+                itemInventory(),
+                request(true)
+        );
+
+        assertThat(result.allowed()).isTrue();
+        assertThat(result.effectiveColorId()).isZero();
+    }
+
     @Test
     void blocksACatalogItemOfAnotherCatalogThanBricklink() {
         // A LEGO wooden toys catalog entry: valid in every other respect, and "W" would even pass as
