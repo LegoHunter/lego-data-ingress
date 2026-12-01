@@ -207,12 +207,17 @@ class DbImageHostingDesiredStateReaderTest {
     }
 
     @Test
-    void read_namesTheAlbumOfAWoodenToyByItsProductNumberAndEnglishTitle() {
+    void read_namesTheAlbumOfAWoodenToyByItsProductNumberAndComposesItsDescription() {
         ExternalCatalogItem toy = externalCatalogItem(7001, "330-train-1943", "Train");
         toy.setExternalServiceId(1);
         toy.setItemTypeCode("W");
 
-        when(itemInventoryDao.findByItemInventoryId(100)).thenReturn(Optional.of(inventory("inventory-uuid", "Inventory album")));
+        ItemInventory woodenToy = inventory("inventory-uuid", "Inventory album");
+        woodenToy.setSealed(false);
+        woodenToy.setBuiltOnce(true);
+        woodenToy.setInstructionsConditionId(4);
+
+        when(itemInventoryDao.findByItemInventoryId(100)).thenReturn(Optional.of(woodenToy));
         when(itemInventoryPhotoDao.findByItemInventoryId(100)).thenReturn(Set.of(photo(11, "front.jpg", true)));
         when(itemInventoryExternalCatalogItemDao.findByItemInventoryId(100)).thenReturn(Set.of(ItemInventoryExternalCatalogItem.builder()
                 .externalCatalogItemId(7001)
@@ -232,7 +237,11 @@ class DbImageHostingDesiredStateReaderTest {
         assertThat(snapshot.getExternalCatalogItem()).isSameAs(toy);
         assertThat(snapshot.getAlbum().getDesiredTitle()).isEqualTo("Lego Wooden Toy - 330");
         assertThat(snapshot.getAlbum().getDesiredDescription()).isEqualTo("""
-                Train
+                Lego Wooden Toy - 330. Train.
+
+                Sealed: no.
+
+                Caption 11
 
                 Item reference: inventory-uuid""");
     }

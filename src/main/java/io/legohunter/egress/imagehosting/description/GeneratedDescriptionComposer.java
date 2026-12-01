@@ -53,8 +53,8 @@ public class GeneratedDescriptionComposer {
 
     /**
      * The title and description of an item's album. The description is composed from the title, the item's facts,
-     * the photo captions and the photo link, unless the item's catalog entry decides it (a wooden toy's English
-     * Title).
+     * the photo captions and the photo link. The item's catalog entry may add a subtitle to the first line and
+     * name facts that do not apply; a wooden toy does both.
      */
     public GeneratedItemDescription compose(
             ImageHostingSyncProperties.ResolvedProvider provider,
@@ -71,12 +71,11 @@ public class GeneratedDescriptionComposer {
         }
 
         String title = title(inventory, catalogEntry);
-        List<String> facts = facts(inventory);
+        List<String> facts = facts(inventory, catalogEntry);
         List<String> captions = captions(photos);
         String photoUrl = photoUrl(album);
-        String description = catalogEntry != null && catalogEntry.decidesDescription()
-                ? catalogEntry.description()
-                : description(inventory, title, facts, captions, photoUrl);
+        String subtitle = catalogEntry == null ? null : catalogEntry.subtitle();
+        String description = description(inventory, title, subtitle, facts, captions, photoUrl);
 
         GeneratedItemDescription.GeneratedItemDescriptionBuilder builder = GeneratedItemDescription.builder()
                 .itemInventoryId(inventory.getItemInventoryId())
@@ -102,16 +101,24 @@ public class GeneratedDescriptionComposer {
         return "Inventory %s".formatted(inventory.getUuid());
     }
 
-    private List<String> facts(ItemInventory inventory) {
+    private List<String> facts(ItemInventory inventory, AlbumCatalogEntry catalogEntry) {
         List<String> facts = new ArrayList<>();
         addTextFact(facts, "New or used", inventory.getNewOrUsed());
         addTextFact(facts, "Completeness", inventory.getCompleteness());
         addConditionFact(facts, "Item condition", inventory.getItemConditionId());
         addConditionFact(facts, "Box condition", inventory.getBoxConditionId());
-        addConditionFact(facts, "Instructions condition", inventory.getInstructionsConditionId());
+        if (applies(catalogEntry, AlbumCatalogEntry.ItemFact.INSTRUCTIONS_CONDITION)) {
+            addConditionFact(facts, "Instructions condition", inventory.getInstructionsConditionId());
+        }
         addBooleanFact(facts, "Sealed", inventory.getSealed());
-        addBooleanFact(facts, "Built once", inventory.getBuiltOnce());
+        if (applies(catalogEntry, AlbumCatalogEntry.ItemFact.BUILT_ONCE)) {
+            addBooleanFact(facts, "Built once", inventory.getBuiltOnce());
+        }
         return facts;
+    }
+
+    private boolean applies(AlbumCatalogEntry catalogEntry, AlbumCatalogEntry.ItemFact fact) {
+        return catalogEntry == null || !catalogEntry.leavesOut(fact);
     }
 
     private void addTextFact(List<String> facts, String label, String value) {
@@ -175,13 +182,18 @@ public class GeneratedDescriptionComposer {
     private String description(
             ItemInventory inventory,
             String title,
+            String subtitle,
             List<String> facts,
             List<String> captions,
             String photoUrl
     ) {
         List<String> paragraphs = new ArrayList<>();
         if (hasText(title)) {
-            paragraphs.add("%s.".formatted(stripTrailingPeriod(title.trim())));
+            String firstLine = "%s.".formatted(stripTrailingPeriod(title.trim()));
+            if (hasText(subtitle)) {
+                firstLine += " %s.".formatted(stripTrailingPeriod(subtitle.trim()));
+            }
+            paragraphs.add(firstLine);
         }
         if (!facts.isEmpty()) {
             paragraphs.add(String.join(". ", facts) + ".");

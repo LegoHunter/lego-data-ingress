@@ -39,7 +39,7 @@ class AlbumCatalogEntryReaderTest {
             "410   | Train",
             "112/b | Wagons for a Train Set"
     })
-    void aWoodenToyIsTitledByItsProductNumberAndDescribedByItsEnglishTitle(String productNumber, String englishTitle) {
+    void aWoodenToyIsTitledByItsProductNumberWithItsEnglishTitleAsSubtitle(String productNumber, String englishTitle) {
         ExternalCatalogItem toy = catalogItem(7001, LEGO, "W", "the-entry-key", englishTitle);
         links(link(7001, true));
         when(externalCatalogItemDao.findByExternalCatalogItemId(7001)).thenReturn(Optional.of(toy));
@@ -49,8 +49,11 @@ class AlbumCatalogEntryReaderTest {
 
         assertThat(entry.catalogItem()).isSameAs(toy);
         assertThat(entry.title()).isEqualTo("Lego Wooden Toy - " + productNumber);
-        assertThat(entry.description()).isEqualTo(englishTitle);
-        assertThat(entry.decidesDescription()).isTrue();
+        assertThat(entry.subtitle()).isEqualTo(englishTitle);
+        assertThat(entry.factsLeftOut()).containsExactlyInAnyOrder(
+                AlbumCatalogEntry.ItemFact.INSTRUCTIONS_CONDITION,
+                AlbumCatalogEntry.ItemFact.BUILT_ONCE
+        );
     }
 
     @Test
@@ -64,7 +67,7 @@ class AlbumCatalogEntryReaderTest {
     }
 
     @Test
-    void aBricklinkItemKeepsItsNumberAndNameAndLeavesTheDescriptionToBeComposed() {
+    void aBricklinkItemKeepsItsNumberAndNameAndEveryFactApplies() {
         links(link(501, true), link(7001, false));
         when(externalCatalogItemDao.findByExternalCatalogItemId(501))
                 .thenReturn(Optional.of(catalogItem(501, BRICKLINK, "S", "4558-1", "Metroliner")));
@@ -72,12 +75,13 @@ class AlbumCatalogEntryReaderTest {
         AlbumCatalogEntry entry = reader.read(100).orElseThrow();
 
         assertThat(entry.title()).isEqualTo("4558-1 - Metroliner");
-        assertThat(entry.decidesDescription()).isFalse();
+        assertThat(entry.subtitle()).isNull();
+        assertThat(entry.factsLeftOut()).isEmpty();
         verifyNoInteractions(legoWoodenToyCatalogDao);
     }
 
     @Test
-    void aWoodenToyWithoutAnEnglishTitleIsDescribedByItsOriginalTitle() {
+    void aWoodenToyWithoutAnEnglishTitleTakesItsOriginalTitleAsSubtitle() {
         links(link(7001, true));
         when(externalCatalogItemDao.findByExternalCatalogItemId(7001))
                 .thenReturn(Optional.of(catalogItem(7001, LEGO, "W", "410-tog", "Tog")));
@@ -86,7 +90,7 @@ class AlbumCatalogEntryReaderTest {
         AlbumCatalogEntry entry = reader.read(100).orElseThrow();
 
         assertThat(entry.title()).isEqualTo("Lego Wooden Toy - 410");
-        assertThat(entry.description()).isEqualTo("Tog");
+        assertThat(entry.subtitle()).isEqualTo("Tog");
     }
 
     @Test
@@ -99,7 +103,7 @@ class AlbumCatalogEntryReaderTest {
         AlbumCatalogEntry entry = reader.read(100).orElseThrow();
 
         assertThat(entry.title()).isEqualTo("410-tog - Tog");
-        assertThat(entry.decidesDescription()).isFalse();
+        assertThat(entry.factsLeftOut()).isEmpty();
     }
 
     @Test

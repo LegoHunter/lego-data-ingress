@@ -63,7 +63,7 @@ class GeneratedDescriptionComposerTest {
         GeneratedItemDescription description = composer.compose(
                 new ImageHostingSyncProperties.ResolvedProvider("flickr", "Flickr", "flickr", FLICKR_SERVICE_ID),
                 inventory,
-                new AlbumCatalogEntry(externalCatalogItem, "4558-1 - Metroliner", null),
+                AlbumCatalogEntry.titled(externalCatalogItem, "4558-1 - Metroliner"),
                 album,
                 List.of(photo(12, "Back caption"), photo(11, "Front caption"))
         );
@@ -98,21 +98,38 @@ class GeneratedDescriptionComposerTest {
     }
 
     @Test
-    void aCatalogEntryThatDecidesTheDescriptionReplacesTheComposedText() {
+    void aCatalogEntryAddsItsSubtitleAndLeavesOutTheFactsThatDoNotApply() {
         ExternalImageAlbum album = ExternalImageAlbum.builder().shortUrl("https://flic.kr/s/a100").build();
 
         GeneratedItemDescription description = composer.compose(
                 new ImageHostingSyncProperties.ResolvedProvider("flickr", "Flickr", "flickr", FLICKR_SERVICE_ID),
                 inventory(),
-                new AlbumCatalogEntry(new ExternalCatalogItem(), "Lego Wooden Toy - A/76", "Goods Train, Locomotive and 2 Wagons in a box"),
+                new AlbumCatalogEntry(
+                        new ExternalCatalogItem(),
+                        "Lego Wooden Toy - A/76",
+                        "Goods Train, Locomotive and 2 Wagons in a box",
+                        Set.of(AlbumCatalogEntry.ItemFact.INSTRUCTIONS_CONDITION, AlbumCatalogEntry.ItemFact.BUILT_ONCE)
+                ),
                 album,
                 List.of(photo(11, "Front caption"))
         );
 
         assertThat(description.getTitle()).isEqualTo("Lego Wooden Toy - A/76");
-        assertThat(description.getDescription()).isEqualTo("Goods Train, Locomotive and 2 Wagons in a box");
-        assertThat(description.getCaptions()).containsExactly("Front caption");
-        assertThat(description.getPhotoUrl()).isEqualTo("https://flic.kr/s/a100");
+        assertThat(description.getFacts()).containsExactly(
+                "New or used: Used",
+                "Completeness: Complete",
+                "Item condition: Excellent",
+                "Box condition: Very good",
+                "Sealed: no"
+        );
+        assertThat(description.getDescription()).isEqualTo("""
+                Lego Wooden Toy - A/76. Goods Train, Locomotive and 2 Wagons in a box.
+
+                New or used: Used. Completeness: Complete. Item condition: Excellent. Box condition: Very good. Sealed: no.
+
+                Front caption
+
+                Photos: https://flic.kr/s/a100""");
     }
 
     @Test

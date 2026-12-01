@@ -480,9 +480,13 @@ listings from bit.ly to flic.kr at the PROD cutover.
 
 | Primary link | Album title | Album description |
 |---|---|---|
-| A wooden toys entry (service `LEGO`, item type `W`) | `Lego Wooden Toy - <Product Number>`, for example `Lego Wooden Toy - A/76` | The entry's English Title, then the item reference line. No facts, captions or photo link. |
+| A wooden toys entry (service `LEGO`, item type `W`) | `Lego Wooden Toy - <Product Number>`, for example `Lego Wooden Toy - A/76` | The generated description, with the entry's English Title after the title in the first line, and without the Instructions condition and Built once facts. Then the item reference line. |
 | Any other catalog item, such as a BrickLink set | `<item number> - <item name>` | The generated description (title, facts, captions, photo link), then the item reference line. |
 | None | The item's description, or `Inventory <uuid>` | The generated description, then the item reference line. |
+
+A wooden toy has no instructions and is not built, so those two facts are left out whatever the item holds for
+them; Box condition and Sealed stay. Its first line reads, for example,
+`Lego Wooden Toy - A/76. Goods Train, Locomotive and 2 Wagons in a box.`
 
 The Product Number is the number LEGO printed, not the entry key, and LEGO reused numbers: the Ferry and a 1943
 train are both 330. A wooden toy that also has a BrickLink link keeps the wooden title while the wooden entry is
