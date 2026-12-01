@@ -783,6 +783,49 @@ After a load, a dry run of the capture must report `entriesChanged` 0.
 capture (the bucket has no expiry), and the object of any picture that is not in the database yet. After a
 load with no rejected picture, `lego/wooden-toys/images/` is empty.
 
+## BrickLink catalog reload
+
+The BrickLink catalog (sets, gear, books) and its categories are loaded from files downloaded by hand from
+BrickLink. Nothing refreshes them on a schedule, so the loaded copy ages: BrickLink adds items, renames them and
+changes item numbers. Reload when an item BrickLink shows is missing here, and before a cutover.
+
+**What a load does.** A file put in the uploads bucket is split into one message per row, and each row is
+inserted or updated by its BrickLink item number (`BricklinkCatalogS3EventListener`, `BricklinkCatalogEntryConsumer`,
+and the same pair for categories). A load never removes a row.
+
+**Procedure**, in SANDBOX first, then DEV:
+
+1. Download four XML files from BrickLink's catalog download page, signed in: Categories, and the item catalogs
+   Sets, Gear and Books.
+2. Upload the categories file to `lego-uploads-<env>` under `bricklink/category/`, through the Silo console.
+3. Wait for the log line `Processed <n> Bricklink category entries.` and for the category count to settle (query
+   below). A catalog row is linked to its category only when the category already exists, and the link is not
+   repaired later, so categories go first.
+4. Upload Sets, Gear and Books under `bricklink/catalog/`. The three can go together.
+5. Wait for three log lines `Processed <n> Bricklink catalog entries.`, one per file. They only say the file was
+   split. The rows reach the database after that: about 55,000 rows took 8 minutes in SANDBOX (2026-11-30).
+   The load is done when the item count stops changing.
+6. Check the items you reloaded for, by item number.
+
+Any file name works; the key prefix decides the pipeline. Earlier files can stay in the bucket.
+
+```sql
+SELECT item_type_code, COUNT(*) FROM external_catalog_item WHERE external_service_id = 2 GROUP BY 1;
+SELECT COUNT(*) FROM external_category WHERE external_service_id = 2;
+```
+
+**What to expect afterwards**
+
+- **Rows BrickLink dropped stay.** When BrickLink changes an item's number, the new number arrives as a new row
+  and the old row remains (`pulltrain3` next to `1735`). An item linked to the old row keeps that link; move it
+  by hand to the new row. The 2026-11-30 reload left 97 such rows.
+- **An item number shared by two item types keeps only one row.** BrickLink numbers are unique within an item
+  type, and a row here is matched by number alone. So when a set and a gear item share a number, whichever file
+  row is processed last overwrites the other, type and name included. Eight numbers were affected on 2026-11-30:
+  `326-1`, `326-2`, `918-1`, `918-2`, `238`, `240`, `6112152` and `2210410`. After a load, check that no
+  inventory item is linked to one of them.
+- The files carry names with HTML entities (`&#39;`) and Danish letters; both arrive correctly.
+
 ## Operating
 
 **Deploy.**
