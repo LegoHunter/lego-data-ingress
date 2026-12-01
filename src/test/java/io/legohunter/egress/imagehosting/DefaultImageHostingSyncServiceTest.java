@@ -5,6 +5,7 @@ import io.legohunter.data.dao.ExternalImageAlbumImageDao;
 import io.legohunter.data.dao.ExternalImageDao;
 import io.legohunter.data.dao.ExternalCatalogItemDao;
 import io.legohunter.data.dao.ItemInventoryExternalCatalogItemDao;
+import io.legohunter.data.dao.LegoWoodenToyCatalogDao;
 import io.legohunter.data.dao.ItemInventoryDao;
 import io.legohunter.data.dao.ItemInventoryPhotoDao;
 import io.legohunter.data.dto.ExternalImage;
@@ -15,6 +16,7 @@ import io.legohunter.data.dto.ItemInventoryExternalCatalogItem;
 import io.legohunter.data.dto.ItemInventory;
 import io.legohunter.data.dto.ItemInventoryPhoto;
 import io.legohunter.data.enums.ExternalSyncStatus;
+import io.legohunter.egress.imagehosting.description.AlbumCatalogEntryReader;
 import io.legohunter.egress.imagehosting.description.GeneratedDescriptionComposer;
 import io.legohunter.egress.imagehosting.preflight.ImageHostingPreflightIssue;
 import io.legohunter.egress.imagehosting.preflight.ImageHostingPreflightIssueType;
@@ -87,6 +89,9 @@ class DefaultImageHostingSyncServiceTest {
     private ItemInventoryExternalCatalogItemDao itemInventoryExternalCatalogItemDao;
 
     @Mock
+    private LegoWoodenToyCatalogDao legoWoodenToyCatalogDao;
+
+    @Mock
     private ExternalImageDao externalImageDao;
 
     @Mock
@@ -121,13 +126,14 @@ class DefaultImageHostingSyncServiceTest {
         properties.getProviders().put("flickr", flickr);
         meterRegistry = new SimpleMeterRegistry();
 
+        AlbumCatalogEntryReader albumCatalogEntryReader =
+                new AlbumCatalogEntryReader(itemInventoryExternalCatalogItemDao, externalCatalogItemDao, legoWoodenToyCatalogDao);
+
         service = new DefaultImageHostingSyncService(
                 Optional.of(imageHostingService),
                 s3Service,
                 itemInventoryDao,
                 itemInventoryPhotoDao,
-                externalCatalogItemDao,
-                itemInventoryExternalCatalogItemDao,
                 externalImageDao,
                 externalImageAlbumDao,
                 externalImageAlbumImageDao,
@@ -140,11 +146,11 @@ class DefaultImageHostingSyncServiceTest {
                 new GeneratedDescriptionComposer(
                         itemInventoryDao,
                         itemInventoryPhotoDao,
-                        externalCatalogItemDao,
-                        itemInventoryExternalCatalogItemDao,
+                        albumCatalogEntryReader,
                         externalImageAlbumDao,
                         properties
-                )
+                ),
+                albumCatalogEntryReader
         );
 
         lenient().when(desiredStateReader.read(any())).thenReturn(validSnapshot());
@@ -251,6 +257,7 @@ class DefaultImageHostingSyncServiceTest {
         when(itemInventoryExternalCatalogItemDao.findByItemInventoryId(100)).thenReturn(Set.of(ItemInventoryExternalCatalogItem.builder()
                 .externalCatalogItemId(501)
                 .itemInventoryId(100)
+                .primary(true)
                 .build()));
         when(externalCatalogItemDao.findByExternalCatalogItemId(501)).thenReturn(Optional.of(externalCatalogItem(501, 2, "4558-1", "Metroliner")));
         when(externalImageAlbumDao.findOrCreateForItem(any())).thenReturn(album);
@@ -391,6 +398,7 @@ class DefaultImageHostingSyncServiceTest {
         when(itemInventoryExternalCatalogItemDao.findByItemInventoryId(100)).thenReturn(Set.of(ItemInventoryExternalCatalogItem.builder()
                 .externalCatalogItemId(501)
                 .itemInventoryId(100)
+                .primary(true)
                 .build()));
         when(externalCatalogItemDao.findByExternalCatalogItemId(501)).thenReturn(Optional.of(externalCatalogItem(501, 2, "4558-1", "Metroliner")));
         when(externalImageAlbumDao.findOrCreateForItem(any())).thenReturn(album);
@@ -442,6 +450,7 @@ class DefaultImageHostingSyncServiceTest {
         when(itemInventoryExternalCatalogItemDao.findByItemInventoryId(100)).thenReturn(Set.of(ItemInventoryExternalCatalogItem.builder()
                 .externalCatalogItemId(501)
                 .itemInventoryId(100)
+                .primary(true)
                 .build()));
         when(externalCatalogItemDao.findByExternalCatalogItemId(501)).thenReturn(Optional.of(externalCatalogItem(501, 2, "4558-1", "Metroliner")));
         when(externalImageAlbumDao.findOrCreateForItem(any())).thenReturn(album);

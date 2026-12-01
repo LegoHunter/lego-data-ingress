@@ -382,8 +382,8 @@ For a rejected photo, correct the keyword, or change the item's link first
 (`PUT /api/v1/inventory/{itemInventoryId}/catalog-links/{externalCatalogItemId}/primary` in
 `lego-data-service` moves the primary role between an item's existing links).
 
-The album of a wooden toy without a BrickLink link is titled with the item's description for now; the
-title and description from the wooden entry are HOMELAB-169.
+The album of a wooden toy is named from its wooden catalog entry (HOMELAB-169); see "Which catalog entry
+names the album" under image hosting.
 
 **A photo is stored exactly as uploaded (HOMELAB-99).** Ingestion no longer scales or re-encodes a photo: the
 bytes exported from the photo editor are the bytes kept in `lego-photos-<env>` and published to the image
@@ -475,8 +475,22 @@ listings from bit.ly to flic.kr at the PROD cutover.
   A free account holds 1,000 items and Flickr deletes the oldest above that. Do not repair those deletions:
   re-uploading puts the account over the limit again. Free space instead.
 
-**Which album belongs to which item.** An album's title is `<item number> - <item name>`, so every copy of one
-set has the same title. The item's UUID tells the copies apart (`ImageHostingAlbumIdentity`):
+**Which catalog entry names the album (HOMELAB-169).** The item's primary catalog link, of any catalog
+(`AlbumCatalogEntryReader`):
+
+| Primary link | Album title | Album description |
+|---|---|---|
+| A wooden toys entry (service `LEGO`, item type `W`) | `Lego Wooden Toy - <Product Number>`, for example `Lego Wooden Toy - A/76` | The entry's English Title, then the item reference line. No facts, captions or photo link. |
+| Any other catalog item, such as a BrickLink set | `<item number> - <item name>` | The generated description (title, facts, captions, photo link), then the item reference line. |
+| None | The item's description, or `Inventory <uuid>` | The generated description, then the item reference line. |
+
+The Product Number is the number LEGO printed, not the entry key, and LEGO reused numbers: the Ferry and a 1943
+train are both 330. A wooden toy that also has a BrickLink link keeps the wooden title while the wooden entry is
+the primary link. Moving the primary role to another link renames the album on the next sync.
+
+**Which album belongs to which item.** A title names the catalog entry, so every copy of one set has the same
+title, and so do two wooden toys that share a Product Number. The item's UUID tells them apart
+(`ImageHostingAlbumIdentity`):
 - Every album description the system writes ends with `Item reference: <uuid>`.
 - An item with no album id is linked to an existing album only when that album's description carries the item's
   UUID. Legacy albums, whose whole description is the UUID, are recognised.

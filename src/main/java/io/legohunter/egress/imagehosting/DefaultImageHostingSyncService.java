@@ -3,18 +3,16 @@ package io.legohunter.egress.imagehosting;
 import io.legohunter.data.dao.ExternalImageAlbumDao;
 import io.legohunter.data.dao.ExternalImageAlbumImageDao;
 import io.legohunter.data.dao.ExternalImageDao;
-import io.legohunter.data.dao.ExternalCatalogItemDao;
-import io.legohunter.data.dao.ItemInventoryExternalCatalogItemDao;
 import io.legohunter.data.dao.ItemInventoryDao;
 import io.legohunter.data.dao.ItemInventoryPhotoDao;
 import io.legohunter.data.dto.ExternalImage;
 import io.legohunter.data.dto.ExternalImageAlbum;
 import io.legohunter.data.dto.ExternalImageAlbumImage;
-import io.legohunter.data.dto.ExternalCatalogItem;
-import io.legohunter.data.dto.ItemInventoryExternalCatalogItem;
 import io.legohunter.data.dto.ItemInventory;
 import io.legohunter.data.dto.ItemInventoryPhoto;
 import io.legohunter.data.enums.ExternalSyncStatus;
+import io.legohunter.egress.imagehosting.description.AlbumCatalogEntry;
+import io.legohunter.egress.imagehosting.description.AlbumCatalogEntryReader;
 import io.legohunter.egress.imagehosting.description.GeneratedDescriptionComposer;
 import io.legohunter.egress.imagehosting.preflight.ImageHostingPreflightIssue;
 import io.legohunter.egress.imagehosting.preflight.ImageHostingPreflightResult;
@@ -62,14 +60,11 @@ import static io.legohunter.data.enums.ExternalSyncStatus.SYNCED;
 @RequiredArgsConstructor
 public class DefaultImageHostingSyncService implements ImageHostingSyncService {
     private static final String TEMP_FILE_SUFFIX = ".jpg";
-    private static final int BRICKLINK_SERVICE_ID = 2;
 
     private final Optional<ImageHostingService> imageHostingService;
     private final S3Service s3Service;
     private final ItemInventoryDao itemInventoryDao;
     private final ItemInventoryPhotoDao itemInventoryPhotoDao;
-    private final ExternalCatalogItemDao externalCatalogItemDao;
-    private final ItemInventoryExternalCatalogItemDao itemInventoryExternalCatalogItemDao;
     private final ExternalImageDao externalImageDao;
     private final ExternalImageAlbumDao externalImageAlbumDao;
     private final ExternalImageAlbumImageDao externalImageAlbumImageDao;
@@ -80,6 +75,7 @@ public class DefaultImageHostingSyncService implements ImageHostingSyncService {
     private final ImageHostingRetryTemplate retryTemplate;
     private final ImageHostingPublishingPolicy publishingPolicy;
     private final GeneratedDescriptionComposer descriptionComposer;
+    private final AlbumCatalogEntryReader albumCatalogEntryReader;
 
     @Override
     public ImageHostingSyncResult syncItemInventory(Integer itemInventoryId) {
@@ -216,7 +212,8 @@ public class DefaultImageHostingSyncService implements ImageHostingSyncService {
             return accumulator.toResult();
         }
 
-        String albumTitle = albumTitle(inventory);
+        AlbumCatalogEntry catalogEntry = albumCatalogEntryReader.read(inventory.getItemInventoryId()).orElse(null);
+        String albumTitle = albumTitle(inventory, catalogEntry);
         ExternalImageAlbum album = externalImageAlbumDao.findOrCreateForItem(ExternalImageAlbum.builder()
                 .externalServiceId(externalServiceId)
                 .itemInventoryId(inventory.getItemInventoryId())
@@ -225,7 +222,7 @@ public class DefaultImageHostingSyncService implements ImageHostingSyncService {
                 .build());
         boolean albumTitleChanged = !Objects.equals(album.getTitle(), albumTitle);
         album.setTitle(albumTitle);
-        String albumDescription = albumDescription(provider, inventory, album, photos);
+        String albumDescription = albumDescription(provider, inventory, catalogEntry, album, photos);
 
         List<SyncedPhoto> syncedPhotos = new ArrayList<>();
         for (ItemInventoryPhoto photo : photos) {
@@ -897,11 +894,9 @@ public class DefaultImageHostingSyncService implements ImageHostingSyncService {
                 .toList();
     }
 
-    private String albumTitle(ItemInventory inventory) {
-        Optional<ExternalCatalogItem> externalCatalogItem = bricklinkExternalCatalogItem(inventory);
-        if (externalCatalogItem.isPresent()) {
-            ExternalCatalogItem item = externalCatalogItem.get();
-            return "%s - %s".formatted(item.getExternalItemKey(), item.getItemName());
+    private String albumTitle(ItemInventory inventory, AlbumCatalogEntry catalogEntry) {
+        if (catalogEntry != null) {
+            return catalogEntry.title();
         }
         if (!isBlank(inventory.getDescription())) {
             return inventory.getDescription();
@@ -912,6 +907,7 @@ public class DefaultImageHostingSyncService implements ImageHostingSyncService {
     private String albumDescription(
             ImageHostingSyncProperties.ResolvedProvider provider,
             ItemInventory inventory,
+            AlbumCatalogEntry catalogEntry,
             ExternalImageAlbum album,
             List<ItemInventoryPhoto> photos
     ) {
@@ -919,23 +915,12 @@ public class DefaultImageHostingSyncService implements ImageHostingSyncService {
                 descriptionComposer.compose(
                         provider,
                         inventory,
-                        bricklinkExternalCatalogItem(inventory).orElse(null),
+                        catalogEntry,
                         album,
                         photos
                 ).getDescription(),
                 inventory.getUuid()
         );
-    }
-
-    private Optional<ExternalCatalogItem> bricklinkExternalCatalogItem(ItemInventory inventory) {
-        return itemInventoryExternalCatalogItemDao.findByItemInventoryId(inventory.getItemInventoryId()).stream()
-                .map(ItemInventoryExternalCatalogItem::getExternalCatalogItemId)
-                .map(externalCatalogItemDao::findByExternalCatalogItemId)
-                .flatMap(Optional::stream)
-                .filter(item -> BRICKLINK_SERVICE_ID == item.getExternalServiceId())
-                .filter(item -> !isBlank(item.getExternalItemKey()))
-                .filter(item -> !isBlank(item.getItemName()))
-                .findFirst();
     }
 
     private boolean requiresMetadataUpdate(ItemInventoryPhoto photo, ExternalImage externalImage) {

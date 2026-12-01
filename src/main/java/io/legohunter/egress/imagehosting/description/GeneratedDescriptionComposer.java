@@ -1,13 +1,9 @@
 package io.legohunter.egress.imagehosting.description;
 
 import io.legohunter.data.dao.ExternalImageAlbumDao;
-import io.legohunter.data.dao.ExternalCatalogItemDao;
-import io.legohunter.data.dao.ItemInventoryExternalCatalogItemDao;
 import io.legohunter.data.dao.ItemInventoryDao;
 import io.legohunter.data.dao.ItemInventoryPhotoDao;
 import io.legohunter.data.dto.ExternalImageAlbum;
-import io.legohunter.data.dto.ExternalCatalogItem;
-import io.legohunter.data.dto.ItemInventoryExternalCatalogItem;
 import io.legohunter.data.dto.ItemInventory;
 import io.legohunter.data.dto.ItemInventoryPhoto;
 import io.legohunter.egress.imagehosting.ImageHostingSyncProperties;
@@ -24,12 +20,9 @@ import java.util.Set;
 @Service
 @RequiredArgsConstructor
 public class GeneratedDescriptionComposer {
-    private static final int BRICKLINK_SERVICE_ID = 2;
-
     private final ItemInventoryDao itemInventoryDao;
     private final ItemInventoryPhotoDao itemInventoryPhotoDao;
-    private final ExternalCatalogItemDao externalCatalogItemDao;
-    private final ItemInventoryExternalCatalogItemDao itemInventoryExternalCatalogItemDao;
+    private final AlbumCatalogEntryReader albumCatalogEntryReader;
     private final ExternalImageAlbumDao externalImageAlbumDao;
     private final ImageHostingSyncProperties properties;
 
@@ -46,7 +39,7 @@ public class GeneratedDescriptionComposer {
                 .orElseThrow(() -> new IllegalArgumentException(
                         "No item inventory found for id [%s]".formatted(request.getItemInventoryId())
                 ));
-        ExternalCatalogItem externalCatalogItem = bricklinkExternalCatalogItem(inventory).orElse(null);
+        AlbumCatalogEntry catalogEntry = albumCatalogEntryReader.read(inventory.getItemInventoryId()).orElse(null);
         ExternalImageAlbum album = externalImageAlbumDao.findByExternalServiceIdAndItemInventoryId(
                 provider.externalServiceId(),
                 inventory.getItemInventoryId()
@@ -55,13 +48,18 @@ public class GeneratedDescriptionComposer {
                 inventory.getItemInventoryId()
         ));
 
-        return compose(provider, inventory, externalCatalogItem, album, photos);
+        return compose(provider, inventory, catalogEntry, album, photos);
     }
 
+    /**
+     * The title and description of an item's album. The description is composed from the title, the item's facts,
+     * the photo captions and the photo link, unless the item's catalog entry decides it (a wooden toy's English
+     * Title).
+     */
     public GeneratedItemDescription compose(
             ImageHostingSyncProperties.ResolvedProvider provider,
             ItemInventory inventory,
-            ExternalCatalogItem externalCatalogItem,
+            AlbumCatalogEntry catalogEntry,
             ExternalImageAlbum album,
             List<ItemInventoryPhoto> photos
     ) {
@@ -72,11 +70,13 @@ public class GeneratedDescriptionComposer {
             throw new IllegalArgumentException("inventory is required");
         }
 
-        String title = title(inventory, externalCatalogItem);
+        String title = title(inventory, catalogEntry);
         List<String> facts = facts(inventory);
         List<String> captions = captions(photos);
         String photoUrl = photoUrl(album);
-        String description = description(inventory, title, facts, captions, photoUrl);
+        String description = catalogEntry != null && catalogEntry.decidesDescription()
+                ? catalogEntry.description()
+                : description(inventory, title, facts, captions, photoUrl);
 
         GeneratedItemDescription.GeneratedItemDescriptionBuilder builder = GeneratedItemDescription.builder()
                 .itemInventoryId(inventory.getItemInventoryId())
@@ -90,20 +90,9 @@ public class GeneratedDescriptionComposer {
         return builder.build();
     }
 
-    private Optional<ExternalCatalogItem> bricklinkExternalCatalogItem(ItemInventory inventory) {
-        return itemInventoryExternalCatalogItemDao.findByItemInventoryId(inventory.getItemInventoryId()).stream()
-                .map(ItemInventoryExternalCatalogItem::getExternalCatalogItemId)
-                .map(externalCatalogItemDao::findByExternalCatalogItemId)
-                .flatMap(Optional::stream)
-                .filter(item -> BRICKLINK_SERVICE_ID == item.getExternalServiceId())
-                .filter(item -> hasText(item.getExternalItemKey()))
-                .filter(item -> hasText(item.getItemName()))
-                .findFirst();
-    }
-
-    private String title(ItemInventory inventory, ExternalCatalogItem externalCatalogItem) {
-        if (externalCatalogItem != null) {
-            return "%s - %s".formatted(externalCatalogItem.getExternalItemKey(), externalCatalogItem.getItemName());
+    private String title(ItemInventory inventory, AlbumCatalogEntry catalogEntry) {
+        if (catalogEntry != null) {
+            return catalogEntry.title();
         }
 
         if (hasText(inventory.getDescription())) {
