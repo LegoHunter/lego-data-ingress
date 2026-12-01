@@ -5,6 +5,7 @@ import io.legohunter.data.dao.ExternalImageAlbumImageDao;
 import io.legohunter.data.dao.ExternalImageDao;
 import io.legohunter.data.dao.ExternalCatalogItemDao;
 import io.legohunter.data.dao.ItemInventoryExternalCatalogItemDao;
+import io.legohunter.data.dao.LegoWoodenToyCatalogDao;
 import io.legohunter.data.dao.ItemInventoryDao;
 import io.legohunter.data.dao.ItemInventoryPhotoDao;
 import io.legohunter.data.dto.ExternalImage;
@@ -14,8 +15,10 @@ import io.legohunter.data.dto.ExternalCatalogItem;
 import io.legohunter.data.dto.ItemInventoryExternalCatalogItem;
 import io.legohunter.data.dto.ItemInventory;
 import io.legohunter.data.dto.ItemInventoryPhoto;
+import io.legohunter.data.dto.LegoWoodenToyCatalogItem;
 import io.legohunter.data.enums.ExternalSyncStatus;
 import io.legohunter.egress.imagehosting.ImageHostingSyncProperties;
+import io.legohunter.egress.imagehosting.description.AlbumCatalogEntryReader;
 import io.legohunter.egress.imagehosting.description.GeneratedDescriptionComposer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -49,6 +52,9 @@ class DbImageHostingDesiredStateReaderTest {
     private ItemInventoryExternalCatalogItemDao itemInventoryExternalCatalogItemDao;
 
     @Mock
+    private LegoWoodenToyCatalogDao legoWoodenToyCatalogDao;
+
+    @Mock
     private ExternalImageDao externalImageDao;
 
     @Mock
@@ -61,11 +67,11 @@ class DbImageHostingDesiredStateReaderTest {
 
     @BeforeEach
     void setUp() {
+        AlbumCatalogEntryReader albumCatalogEntryReader =
+                new AlbumCatalogEntryReader(itemInventoryExternalCatalogItemDao, externalCatalogItemDao, legoWoodenToyCatalogDao);
         reader = new DbImageHostingDesiredStateReader(
                 itemInventoryDao,
                 itemInventoryPhotoDao,
-                externalCatalogItemDao,
-                itemInventoryExternalCatalogItemDao,
                 externalImageDao,
                 externalImageAlbumDao,
                 externalImageAlbumImageDao,
@@ -73,11 +79,11 @@ class DbImageHostingDesiredStateReaderTest {
                 new GeneratedDescriptionComposer(
                         itemInventoryDao,
                         itemInventoryPhotoDao,
-                        externalCatalogItemDao,
-                        itemInventoryExternalCatalogItemDao,
+                        albumCatalogEntryReader,
                         externalImageAlbumDao,
                         properties()
-                )
+                ),
+                albumCatalogEntryReader
         );
     }
 
@@ -98,6 +104,7 @@ class DbImageHostingDesiredStateReaderTest {
         when(itemInventoryExternalCatalogItemDao.findByItemInventoryId(100)).thenReturn(Set.of(ItemInventoryExternalCatalogItem.builder()
                 .externalCatalogItemId(501)
                 .itemInventoryId(100)
+                .primary(true)
                 .build()));
         when(externalCatalogItemDao.findByExternalCatalogItemId(501)).thenReturn(Optional.of(externalCatalogItem));
         when(externalImageAlbumDao.findByExternalServiceIdAndItemInventoryId(FLICKR_SERVICE_ID, 100))
@@ -197,6 +204,46 @@ class DbImageHostingDesiredStateReaderTest {
         assertThat(snapshot.getPhotos().getFirst().externalImageOptional()).isEmpty();
         assertThat(snapshot.getPhotos().getFirst().albumMembershipOptional()).isEmpty();
         assertThat(snapshot.getPhotos().getFirst().hasS3Object()).isFalse();
+    }
+
+    @Test
+    void read_namesTheAlbumOfAWoodenToyByItsProductNumberAndComposesItsDescription() {
+        ExternalCatalogItem toy = externalCatalogItem(7001, "330-train-1943", "Train");
+        toy.setExternalServiceId(1);
+        toy.setItemTypeCode("W");
+
+        ItemInventory woodenToy = inventory("inventory-uuid", "Inventory album");
+        woodenToy.setSealed(false);
+        woodenToy.setBuiltOnce(true);
+        woodenToy.setInstructionsConditionId(4);
+
+        when(itemInventoryDao.findByItemInventoryId(100)).thenReturn(Optional.of(woodenToy));
+        when(itemInventoryPhotoDao.findByItemInventoryId(100)).thenReturn(Set.of(photo(11, "front.jpg", true)));
+        when(itemInventoryExternalCatalogItemDao.findByItemInventoryId(100)).thenReturn(Set.of(ItemInventoryExternalCatalogItem.builder()
+                .externalCatalogItemId(7001)
+                .itemInventoryId(100)
+                .primary(true)
+                .build()));
+        when(externalCatalogItemDao.findByExternalCatalogItemId(7001)).thenReturn(Optional.of(toy));
+        when(legoWoodenToyCatalogDao.findItem(7001)).thenReturn(Optional.of(LegoWoodenToyCatalogItem.builder()
+                .productNumber("330")
+                .englishTitle("Train")
+                .build()));
+
+        ImageHostingDesiredStateSnapshot snapshot = reader.read(ImageHostingDesiredStateRequest.builder()
+                .itemInventoryId(100)
+                .build());
+
+        assertThat(snapshot.getExternalCatalogItem()).isSameAs(toy);
+        assertThat(snapshot.getAlbum().getDesiredTitle()).isEqualTo("Lego Wooden Toy - 330");
+        assertThat(snapshot.getAlbum().getDesiredDescription()).isEqualTo("""
+                Lego Wooden Toy - 330. Train.
+
+                Sealed: no.
+
+                Caption 11
+
+                Item reference: inventory-uuid""");
     }
 
     @Test

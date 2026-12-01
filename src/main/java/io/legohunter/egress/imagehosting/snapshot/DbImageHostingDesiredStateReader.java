@@ -3,19 +3,17 @@ package io.legohunter.egress.imagehosting.snapshot;
 import io.legohunter.data.dao.ExternalImageAlbumDao;
 import io.legohunter.data.dao.ExternalImageAlbumImageDao;
 import io.legohunter.data.dao.ExternalImageDao;
-import io.legohunter.data.dao.ExternalCatalogItemDao;
-import io.legohunter.data.dao.ItemInventoryExternalCatalogItemDao;
 import io.legohunter.data.dao.ItemInventoryDao;
 import io.legohunter.data.dao.ItemInventoryPhotoDao;
 import io.legohunter.data.dto.ExternalImage;
 import io.legohunter.data.dto.ExternalImageAlbum;
 import io.legohunter.data.dto.ExternalImageAlbumImage;
-import io.legohunter.data.dto.ExternalCatalogItem;
-import io.legohunter.data.dto.ItemInventoryExternalCatalogItem;
 import io.legohunter.data.dto.ItemInventory;
 import io.legohunter.data.dto.ItemInventoryPhoto;
 import io.legohunter.egress.imagehosting.ImageHostingAlbumIdentity;
 import io.legohunter.egress.imagehosting.ImageHostingSyncProperties;
+import io.legohunter.egress.imagehosting.description.AlbumCatalogEntry;
+import io.legohunter.egress.imagehosting.description.AlbumCatalogEntryReader;
 import io.legohunter.egress.imagehosting.description.GeneratedDescriptionComposer;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -31,17 +29,14 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class DbImageHostingDesiredStateReader implements ImageHostingDesiredStateReader {
-    private static final int BRICKLINK_SERVICE_ID = 2;
-
     private final ItemInventoryDao itemInventoryDao;
     private final ItemInventoryPhotoDao itemInventoryPhotoDao;
-    private final ExternalCatalogItemDao externalCatalogItemDao;
-    private final ItemInventoryExternalCatalogItemDao itemInventoryExternalCatalogItemDao;
     private final ExternalImageDao externalImageDao;
     private final ExternalImageAlbumDao externalImageAlbumDao;
     private final ExternalImageAlbumImageDao externalImageAlbumImageDao;
     private final ImageHostingSyncProperties properties;
     private final GeneratedDescriptionComposer descriptionComposer;
+    private final AlbumCatalogEntryReader albumCatalogEntryReader;
 
     @Override
     public ImageHostingDesiredStateSnapshot read(ImageHostingDesiredStateRequest request) {
@@ -58,9 +53,9 @@ public class DbImageHostingDesiredStateReader implements ImageHostingDesiredStat
                 .orElseThrow(() -> new IllegalArgumentException(
                         "No item inventory found for id [%s]".formatted(request.getItemInventoryId())
                 ));
-        ExternalCatalogItem externalCatalogItem = bricklinkExternalCatalogItem(inventory).orElse(null);
+        AlbumCatalogEntry catalogEntry = albumCatalogEntryReader.read(inventory.getItemInventoryId()).orElse(null);
         List<ItemInventoryPhoto> photos = sortedPhotos(itemInventoryPhotoDao.findByItemInventoryId(inventory.getItemInventoryId()));
-        DesiredImageHostingAlbum album = desiredAlbum(provider, inventory, externalCatalogItem, photos);
+        DesiredImageHostingAlbum album = desiredAlbum(provider, inventory, catalogEntry, photos);
         Set<ExternalImageAlbumImage> albumMemberships = albumMemberships(album);
         Map<Long, ExternalImageAlbumImage> membershipsByExternalImageId = membershipsByExternalImageId(albumMemberships);
 
@@ -69,7 +64,7 @@ public class DbImageHostingDesiredStateReader implements ImageHostingDesiredStat
                         .provider(provider.provider())
                         .externalServiceId(provider.externalServiceId())
                         .inventory(inventory)
-                        .externalCatalogItem(externalCatalogItem)
+                        .externalCatalogItem(catalogEntry == null ? null : catalogEntry.catalogItem())
                         .album(album)
                         .albumMemberships(albumMemberships);
 
@@ -85,7 +80,7 @@ public class DbImageHostingDesiredStateReader implements ImageHostingDesiredStat
     private DesiredImageHostingAlbum desiredAlbum(
             ImageHostingSyncProperties.ResolvedProvider provider,
             ItemInventory inventory,
-            ExternalCatalogItem externalCatalogItem,
+            AlbumCatalogEntry catalogEntry,
             List<ItemInventoryPhoto> photos
     ) {
         ExternalImageAlbum externalAlbum =
@@ -95,12 +90,12 @@ public class DbImageHostingDesiredStateReader implements ImageHostingDesiredStat
                 ).orElse(null);
 
         return DesiredImageHostingAlbum.builder()
-                .desiredTitle(albumTitle(inventory, externalCatalogItem))
+                .desiredTitle(albumTitle(inventory, catalogEntry))
                 .desiredDescription(ImageHostingAlbumIdentity.withItemReference(
                         descriptionComposer.compose(
                                 provider,
                                 inventory,
-                                externalCatalogItem,
+                                catalogEntry,
                                 externalAlbum,
                                 photos
                         ).getDescription(),
@@ -153,20 +148,9 @@ public class DbImageHostingDesiredStateReader implements ImageHostingDesiredStat
                 ));
     }
 
-    private Optional<ExternalCatalogItem> bricklinkExternalCatalogItem(ItemInventory inventory) {
-        return itemInventoryExternalCatalogItemDao.findByItemInventoryId(inventory.getItemInventoryId()).stream()
-                .map(ItemInventoryExternalCatalogItem::getExternalCatalogItemId)
-                .map(externalCatalogItemDao::findByExternalCatalogItemId)
-                .flatMap(Optional::stream)
-                .filter(item -> BRICKLINK_SERVICE_ID == item.getExternalServiceId())
-                .filter(item -> hasText(item.getExternalItemKey()))
-                .filter(item -> hasText(item.getItemName()))
-                .findFirst();
-    }
-
-    private String albumTitle(ItemInventory inventory, ExternalCatalogItem externalCatalogItem) {
-        if (externalCatalogItem != null) {
-            return "%s - %s".formatted(externalCatalogItem.getExternalItemKey(), externalCatalogItem.getItemName());
+    private String albumTitle(ItemInventory inventory, AlbumCatalogEntry catalogEntry) {
+        if (catalogEntry != null) {
+            return catalogEntry.title();
         }
 
         if (hasText(inventory.getDescription())) {

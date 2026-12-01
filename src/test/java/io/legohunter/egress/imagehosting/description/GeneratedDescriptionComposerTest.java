@@ -3,6 +3,7 @@ package io.legohunter.egress.imagehosting.description;
 import io.legohunter.data.dao.ExternalImageAlbumDao;
 import io.legohunter.data.dao.ExternalCatalogItemDao;
 import io.legohunter.data.dao.ItemInventoryExternalCatalogItemDao;
+import io.legohunter.data.dao.LegoWoodenToyCatalogDao;
 import io.legohunter.data.dao.ItemInventoryDao;
 import io.legohunter.data.dao.ItemInventoryPhotoDao;
 import io.legohunter.data.dto.ExternalImageAlbum;
@@ -44,8 +45,7 @@ class GeneratedDescriptionComposerTest {
         composer = new GeneratedDescriptionComposer(
                 itemInventoryDao,
                 itemInventoryPhotoDao,
-                externalCatalogItemDao,
-                itemInventoryExternalCatalogItemDao,
+                new AlbumCatalogEntryReader(itemInventoryExternalCatalogItemDao, externalCatalogItemDao, mock(LegoWoodenToyCatalogDao.class)),
                 externalImageAlbumDao,
                 properties()
         );
@@ -63,7 +63,7 @@ class GeneratedDescriptionComposerTest {
         GeneratedItemDescription description = composer.compose(
                 new ImageHostingSyncProperties.ResolvedProvider("flickr", "Flickr", "flickr", FLICKR_SERVICE_ID),
                 inventory,
-                externalCatalogItem,
+                AlbumCatalogEntry.titled(externalCatalogItem, "4558-1 - Metroliner"),
                 album,
                 List.of(photo(12, "Back caption"), photo(11, "Front caption"))
         );
@@ -98,6 +98,41 @@ class GeneratedDescriptionComposerTest {
     }
 
     @Test
+    void aCatalogEntryAddsItsSubtitleAndLeavesOutTheFactsThatDoNotApply() {
+        ExternalImageAlbum album = ExternalImageAlbum.builder().shortUrl("https://flic.kr/s/a100").build();
+
+        GeneratedItemDescription description = composer.compose(
+                new ImageHostingSyncProperties.ResolvedProvider("flickr", "Flickr", "flickr", FLICKR_SERVICE_ID),
+                inventory(),
+                new AlbumCatalogEntry(
+                        new ExternalCatalogItem(),
+                        "Lego Wooden Toy - A/76",
+                        "Goods Train, Locomotive and 2 Wagons in a box",
+                        Set.of(AlbumCatalogEntry.ItemFact.INSTRUCTIONS_CONDITION, AlbumCatalogEntry.ItemFact.BUILT_ONCE)
+                ),
+                album,
+                List.of(photo(11, "Front caption"))
+        );
+
+        assertThat(description.getTitle()).isEqualTo("Lego Wooden Toy - A/76");
+        assertThat(description.getFacts()).containsExactly(
+                "New or used: Used",
+                "Completeness: Complete",
+                "Item condition: Excellent",
+                "Box condition: Very good",
+                "Sealed: no"
+        );
+        assertThat(description.getDescription()).isEqualTo("""
+                Lego Wooden Toy - A/76. Goods Train, Locomotive and 2 Wagons in a box.
+
+                New or used: Used. Completeness: Complete. Item condition: Excellent. Box condition: Very good. Sealed: no.
+
+                Front caption
+
+                Photos: https://flic.kr/s/a100""");
+    }
+
+    @Test
     void composeRequestLoadsInventoryExternalCatalogItemAlbumAndSortedPhotos() {
         ItemInventory inventory = inventory();
         ExternalCatalogItem externalCatalogItem = externalCatalogItem();
@@ -109,6 +144,7 @@ class GeneratedDescriptionComposerTest {
         when(itemInventoryExternalCatalogItemDao.findByItemInventoryId(100)).thenReturn(Set.of(ItemInventoryExternalCatalogItem.builder()
                 .externalCatalogItemId(501)
                 .itemInventoryId(100)
+                .primary(true)
                 .build()));
         when(externalCatalogItemDao.findByExternalCatalogItemId(501)).thenReturn(Optional.of(externalCatalogItem));
         when(externalImageAlbumDao.findByExternalServiceIdAndItemInventoryId(FLICKR_SERVICE_ID, 100))
