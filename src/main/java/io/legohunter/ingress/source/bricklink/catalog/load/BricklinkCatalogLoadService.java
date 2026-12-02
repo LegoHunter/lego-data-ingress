@@ -17,12 +17,11 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Deque;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -100,7 +99,7 @@ public class BricklinkCatalogLoadService {
 
     public synchronized Status status() {
         List<Loading> loading = runs.values().stream()
-                .map(run -> new Loading(run.fileKey, run.positions.size(), run.total))
+                .map(run -> new Loading(run.fileKey, run.stored, run.total))
                 .toList();
         return new Status(loading, reports.peekFirst(), List.copyOf(reports));
     }
@@ -125,11 +124,11 @@ public class BricklinkCatalogLoadService {
             log.info("bricklink.catalog.load.started fileKey=\"{}\" entriesInFile={}", fileKey, total);
         }
         run.lastEntryAt = clock.instant();
-        if (!run.positions.add(position)) {
+        if (!run.markStored(position)) {
             return; // delivered a second time
         }
         run.add(itemType, outcome, rejection);
-        if (run.positions.size() >= run.total) {
+        if (run.stored >= run.total) {
             runs.remove(loadKey);
             finish(run);
         }
@@ -157,7 +156,7 @@ public class BricklinkCatalogLoadService {
         for (String loadKey : idle) {
             Run run = runs.remove(loadKey);
             String message = ("this instance stored %d of the %d entries and no more arrived for %s; "
-                    + "no load was recorded. Upload the file again").formatted(run.positions.size(), run.total,
+                    + "no load was recorded. Upload the file again").formatted(run.stored, run.total,
                     idleTimeout);
             publish(report(run, Outcome.INCOMPLETE, message, run.itemTypeResults(Map.of(), Map.of(), Map.of())));
         }
@@ -200,7 +199,7 @@ public class BricklinkCatalogLoadService {
 
     private BricklinkCatalogLoadReport report(Run run, Outcome outcome, String message, List<ItemTypeResult> itemTypes) {
         return new BricklinkCatalogLoadReport(outcome, message, run.fileKey, Instant.ofEpochSecond(run.loadEpochSecond),
-                run.startedAt, clock.instant(), run.total, run.positions.size(), run.added, run.changed,
+                run.startedAt, clock.instant(), run.total, run.stored, run.added, run.changed,
                 run.unchanged, run.rejectedCount, itemTypes, List.copyOf(run.rejectedEntries));
     }
 
@@ -249,7 +248,9 @@ public class BricklinkCatalogLoadService {
         final int total;
         final Instant startedAt;
         Instant lastEntryAt;
-        final Set<Integer> positions = new HashSet<>();
+        /** One bit per position of the file that has been stored: small even for the largest catalog file. */
+        private final BitSet positions = new BitSet();
+        int stored;
         final Map<String, TypeTally> types = new TreeMap<>();
         int added;
         int changed;
@@ -264,6 +265,16 @@ public class BricklinkCatalogLoadService {
             this.total = total;
             this.startedAt = startedAt;
             this.lastEntryAt = startedAt;
+        }
+
+        /** Marks a position as stored. False when it already was: the entry was delivered a second time. */
+        boolean markStored(int position) {
+            if (positions.get(position)) {
+                return false;
+            }
+            positions.set(position);
+            stored++;
+            return true;
         }
 
         void add(String itemType, EntryOutcome outcome, String rejection) {
