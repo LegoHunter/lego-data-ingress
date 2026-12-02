@@ -38,4 +38,11 @@ public class CatalogEntry {
 
     @JacksonXmlProperty(localName = "ITEMDIMZ")
     private Float itemDimZ;
+
+    /**
+     * Start of the catalog load that carried this entry, in seconds since the epoch. Not part of BrickLink's
+     * file: the load sets it, the same value on every entry of one file. Null on an entry published before
+     * loads were stamped.
+     */
+    private Long catalogLoadEpochSecond;
 }

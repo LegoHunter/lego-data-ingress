@@ -37,6 +37,7 @@ public class BricklinkCatalogEntryConsumer {
                     .itemTypeCode(entry.getItemType())
                     .yearReleased(entry.getItemYear())
                     .itemUrl(buildBricklinkItemUrl(entry.getItemId()))
+                    .lastSeenAt(BricklinkCatalogLoad.toLoadTime(entry.getCatalogLoadEpochSecond()))
                     .build();
 
             externalCatalogItem = externalCatalogItemDao.upsert(externalCatalogItem);
