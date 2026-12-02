@@ -45,4 +45,17 @@ public class CatalogEntry {
      * loads were stamped.
      */
     private Long catalogLoadEpochSecond;
+
+    /**
+     * Key of the catalog file this entry came from. With {@link #catalogLoadEpochSecond} it identifies the load.
+     * Like the two fields below, the load sets it; null on an entry published before loads were tallied, which
+     * is stored without being counted.
+     */
+    private String catalogLoadFileKey;
+
+    /** Position of this entry in its file, from 0. An entry delivered twice is counted once. */
+    private Integer catalogLoadPosition;
+
+    /** How many entries the file has. The load is finished when that many positions are stored. */
+    private Integer catalogLoadEntries;
 }
