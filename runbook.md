@@ -804,6 +804,23 @@ changes item numbers. Reload when an item BrickLink shows is missing here, and b
 inserted or updated by its BrickLink item number (`BricklinkCatalogS3EventListener`, `BricklinkCatalogEntryConsumer`,
 and the same pair for categories). A load never removes a row.
 
+**What BrickLink no longer lists.** Every row of one file is stamped with the start of that load
+(`external_catalog_item.last_seen_at`). When the file was read to its end, the load is recorded per item type
+(`external_catalog_load`, deployer changeset `2.15.0`). A row of that item type without the stamp is from then on
+*no longer listed*: BrickLink renumbered or removed it. Such a row stays, and `noLongerListed` is `true` on it
+wherever the catalog item is returned. lego-data-service refuses it for a new link and for a new lot.
+
+- The log line `bricklink.catalog.load.recorded itemType=<type> entries=<n> knownItems=<n>` says a load was
+  recorded.
+- A file that carries less than half of the rows already known for an item type is not recorded
+  (`bricklink.catalog.load.not_recorded`, WARN). BrickLink's download can be narrowed to one category, and such
+  a file must not mark the rest of the item type. Its rows are still loaded.
+- A file that cannot be read to its end records nothing.
+- The load is recorded when the file is split, before the last row is written. Until the item count settles,
+  rows the file does carry can still read as no longer listed.
+- Rows loaded before changeset `2.15.0` carry no stamp. They count as listed until the first load of their item
+  type after it; that load tells which of them are gone.
+
 **Procedure**, in SANDBOX first, then DEV:
 
 1. Download four XML files from BrickLink's catalog download page, signed in: Categories, and the item catalogs
@@ -813,8 +830,8 @@ and the same pair for categories). A load never removes a row.
    below). A catalog row is linked to its category only when the category already exists, and the link is not
    repaired later, so categories go first.
 4. Upload Sets, Gear and Books under `bricklink/catalog/`. The three can go together.
-5. Wait for three log lines `Processed <n> Bricklink catalog entries.`, one per file. They only say the file was
-   split. The rows reach the database after that: about 55,000 rows took 8 minutes in SANDBOX (2026-11-30).
+5. Wait for three log lines `Processed Bricklink catalog entries by item type: {...}`, one per file. They only
+   say the file was split. The rows reach the database after that: about 55,000 rows took 8 minutes in SANDBOX (2026-11-30).
    The load is done when the item count stops changing.
 6. Check the items you reloaded for, by item number.
 
@@ -828,8 +845,18 @@ SELECT COUNT(*) FROM external_category WHERE external_service_id = 2;
 **What to expect afterwards**
 
 - **Rows BrickLink dropped stay.** When BrickLink changes an item's number, the new number arrives as a new row
-  and the old row remains (`pulltrain3` next to `1735`). An item linked to the old row keeps that link; move it
-  by hand to the new row. The 2026-11-30 reload left 97 such rows.
+  and the old row remains (`pulltrain3` next to `1735`). The old row is marked no longer listed (see above). An
+  item linked to it keeps that link, and its readiness reports `BRICKLINK_ITEM_NO_LONGER_LISTED`; move the link
+  to the new row with lego-data-service's `PUT .../catalog-links/{externalCatalogItemId}/replacement`. The
+  2026-11-30 reload left 97 such rows. To list them:
+
+  ```sql
+  SELECT eci.item_type_code, eci.external_item_key, eci.item_name
+  FROM external_catalog_item eci
+  JOIN external_catalog_load ecl
+    ON ecl.external_service_id = eci.external_service_id AND ecl.item_type_code = eci.item_type_code
+  WHERE eci.last_seen_at IS NULL OR eci.last_seen_at < ecl.last_loaded_at;
+  ```
 - **An item number shared by two item types has one row per type (HOMELAB-186).** BrickLink numbers are
   unique within an item type, and a row here is matched by service, item type and number
   (`uq_external_catalog_item_service_type_key`, deployer changeset `2.14.0`). Eight numbers were shared on
