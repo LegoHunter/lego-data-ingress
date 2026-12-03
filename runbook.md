@@ -925,21 +925,55 @@ inserted or updated by its BrickLink item number (`BricklinkCatalogS3EventListen
 and the same pair for categories). A load never removes a row.
 
 **What BrickLink no longer lists.** Every row of one file is stamped with the start of that load
-(`external_catalog_item.last_seen_at`). When the file was read to its end, the load is recorded per item type
-(`external_catalog_load`, deployer changeset `2.15.0`). A row of that item type without the stamp is from then on
-*no longer listed*: BrickLink renumbered or removed it. Such a row stays, and `noLongerListed` is `true` on it
-wherever the catalog item is returned. lego-data-service refuses it for a new link and for a new lot.
+(`external_catalog_item.last_seen_at`). When the last row of the file is stored, the load is recorded per item
+type (`external_catalog_load`, deployer changeset `2.15.0`). A row of that item type without the stamp is from
+then on *no longer listed*: BrickLink renumbered or removed it. Such a row stays, and `noLongerListed` is `true`
+on it wherever the catalog item is returned. lego-data-service refuses it for a new link and for a new lot.
 
-- The log line `bricklink.catalog.load.recorded itemType=<type> entries=<n> knownItems=<n>` says a load was
-  recorded.
-- A file that carries less than half of the rows already known for an item type is not recorded
-  (`bricklink.catalog.load.not_recorded`, WARN). BrickLink's download can be narrowed to one category, and such
-  a file must not mark the rest of the item type. Its rows are still loaded.
-- A file that cannot be read to its end records nothing.
-- The load is recorded when the file is split, before the last row is written. Until the item count settles,
-  rows the file does carry can still read as no longer listed.
+- The load is recorded only when every row of the file is stored (`BricklinkCatalogLoadService`). Each row
+  message carries its file, its position and the number of rows in the file; rows are stored by several
+  consumers in no fixed order, and the load is finished when every position is in. While a file is loading,
+  no row reads as no longer listed because of it.
+- A file that carries less than half of the rows already known for an item type is loaded but not recorded for
+  that type. BrickLink's download can be narrowed to one category, and such a file must not mark the rest of
+  the item type.
+- When a row of an item type cannot be stored, the load is not recorded for that type: the row would wrongly
+  read as no longer listed. The report lists the row with its reason. Upload the file again after the cause is
+  fixed.
+- A file that cannot be read to its end publishes nothing and is reported as rejected.
 - Rows loaded before changeset `2.15.0` carry no stamp. They count as listed until the first load of their item
   type after it; that load tells which of them are gone.
+
+**The load report.** Every file ends with one report, the same mechanism as the wooden toys catalog load.
+
+```bash
+# Files being loaded now, and the reports of the last loads (kept in memory; lost when the pod restarts)
+curl "$INGRESS/internal/catalog-load/bricklink"
+```
+
+- `loading` lists the files in progress with rows stored so far. `lastReport` is the newest report and
+  `lastReports` the last ten, newest first: sets, gear and books are separate files with a report each.
+- A report has the outcome, the file, the load time, the counts (in the file, seen, added, changed, unchanged,
+  rejected), and per item type the same counts, whether the load was recorded (and why not), the known items
+  and how many are no longer listed. Rejected rows are listed with their reasons, the first 200 of them.
+- The report is also logged as `bricklink.catalog.load.result`, at INFO when the outcome is `COMPLETED` and at
+  WARN otherwise. That is the copy that survives a restart.
+
+| Outcome | Meaning |
+| --- | --- |
+| `COMPLETED` | Every row was stored and the load was recorded for every item type |
+| `COMPLETED_WITH_PROBLEMS` | The file was loaded, but a row was rejected or the load was not recorded for an item type. The report says which |
+| `INCOMPLETE` | Rows stopped arriving before all were stored, for example because the pod restarted. Nothing was recorded. Upload the file again |
+| `FILE_REJECTED` | The file could not be read or lists no row. Nothing was loaded |
+
+- A load is given up as `INCOMPLETE` when no row of it arrived for `lego.catalog-load.bricklink.idle-timeout`
+  (15 minutes).
+- **Metrics** (label `source="bricklink"`): `catalog_load_job_total{outcome}`, `catalog_load_last_run_failed`
+  (1 after `INCOMPLETE` or `FILE_REJECTED`), `catalog_load_last_success_timestamp_seconds`, and
+  `catalog_load_entries_current{result}` for `added`, `changed`, `unchanged`, `rejected` and
+  `no_longer_listed`.
+- The first load after this report was introduced counts every gear and book row as changed: their stored
+  address is corrected from the set form (`?S=`) to the form of their item type (`?G=`, `?B=`).
 
 **Procedure by hand**, where the capture does not run or cannot (gateway signed out):
 
@@ -950,9 +984,9 @@ wherever the catalog item is returned. lego-data-service refuses it for a new li
    below). A catalog row is linked to its category only when the category already exists, and the link is not
    repaired later, so categories go first.
 4. Upload Sets, Gear and Books under `bricklink/catalog/`. The three can go together.
-5. Wait for three log lines `Processed Bricklink catalog entries by item type: {...}`, one per file. They only
-   say the file was split. The rows reach the database after that: about 55,000 rows took 8 minutes in SANDBOX (2026-11-30).
-   The load is done when the item count stops changing.
+5. Wait for the three reports: `curl "$INGRESS/internal/catalog-load/bricklink"` until `loading` is empty and
+   `lastReports` holds one report per file, each `COMPLETED`. About 55,000 rows took 8 minutes in SANDBOX
+   (2026-11-30). The log line `bricklink.catalog.load.published` only says a file was read and split.
 6. Check the items you reloaded for, by item number.
 
 Any file name works; the key prefix decides the pipeline. Earlier files can stay in the bucket.

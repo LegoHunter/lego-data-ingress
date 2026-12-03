@@ -3,9 +3,8 @@ package io.legohunter.ingress.source.bricklink.catalog.kafka;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.dataformat.xml.XmlMapper;
-import io.legohunter.data.dao.ExternalCatalogItemDao;
-import io.legohunter.data.dto.ExternalService;
 import io.legohunter.ingress.common.kafka.event.ObjectUploadedEvent;
+import io.legohunter.ingress.source.bricklink.catalog.load.BricklinkCatalogLoadService;
 import io.legohunter.ingress.source.bricklink.catalog.model.CatalogEntry;
 import io.minio.GetObjectArgs;
 import io.minio.MinioClient;
@@ -20,36 +19,29 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.Clock;
-import java.util.Map;
-import java.util.TreeMap;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Reads a BrickLink catalog file that was uploaded to the object store and publishes one message per entry.
  *
  * <p>BrickLink renumbers and removes catalog items, and its file only says what exists now. So every entry
- * of one file is stamped with the start of this load, and when the file was read to its end the load is
- * recorded for each item type the file carried. A catalog row of that item type that does not carry the
- * stamp is from then on no longer listed. Nothing is deleted.
+ * of one file is stamped with the start of this load. The file is read to its end before anything is published,
+ * so that every entry can also say which file it is from, its position and how many entries the file has.
+ * {@link BricklinkCatalogLoadService} counts the entries as they are stored and records the load when the last
+ * one is in. Nothing is recorded here, and nothing is deleted.
  *
- * <p>The load is recorded when the last entry is published, which is before the consumer has written the
- * last entry. For that short time, rows the file does carry can still read as no longer listed.
+ * <p>A file that cannot be read to its end publishes nothing and is reported as rejected.
  */
 @Component
 @RequiredArgsConstructor
 @Slf4j
 public class BricklinkCatalogS3EventListener {
 
-    /**
-     * A file is taken as the whole catalog of an item type only when it carries at least this share of the
-     * rows the catalog already has of that type. BrickLink's download can be narrowed to one category; such a
-     * file must not mark the rest of the item type as no longer listed.
-     */
-    static final double WHOLE_CATALOG_SHARE = 0.5;
-
     private final MinioClient s3Client;
     private final XmlMapper xmlMapper;
     private final KafkaTemplate<String, CatalogEntry> bricklinkCatalogEntryKafkaTemplate;
-    private final ExternalCatalogItemDao externalCatalogItemDao;
+    private final BricklinkCatalogLoadService loadService;
     private final Clock clock;
 
     @Value("${kafka.topic-configuration.bricklink-catalog-entry.topic}")
@@ -65,49 +57,42 @@ public class BricklinkCatalogS3EventListener {
         log.info("Processing S3 PUT: bucket={}, key={}", bucket, key);
         try (InputStream inputStream = s3Client.getObject(
                 GetObjectArgs.builder().bucket(bucket).object(key).build())) {
-            load(inputStream);
+            load(inputStream, key);
         } catch (Exception e) {
-            // Nothing is recorded for a file that was not read to its end, so no row is marked by it.
             log.error("Failed to load Bricklink catalog file bucket={}, key={}", bucket, key, e);
+            loadService.fileRejected(key, "the file could not be read: " + BricklinkCatalogLoadService.reason(e));
         }
     }
 
     /**
-     * Publishes every entry of a catalog file, then records the load for each item type the file carried.
+     * Reads a catalog file to its end, then publishes every entry of it.
      *
-     * @return how many entries the file carried, by item type
+     * @return how many entries were published
      */
-    Map<String, Integer> load(InputStream inputStream) throws IOException {
+    int load(InputStream inputStream, String fileKey) throws IOException {
         long loadEpochSecond = clock.instant().getEpochSecond();
-        Map<String, Integer> entriesByItemType = new TreeMap<>();
+        List<CatalogEntry> entries = new ArrayList<>();
         try (JsonParser parser = xmlMapper.getFactory().createParser(inputStream)) {
             while (parser.nextToken() != null) {
                 if (parser.currentToken() == JsonToken.FIELD_NAME && "ITEM".equals(parser.currentName())) {
                     parser.nextToken();
-                    CatalogEntry entry = xmlMapper.readValue(parser, CatalogEntry.class);
-                    entry.setCatalogLoadEpochSecond(loadEpochSecond);
-                    bricklinkCatalogEntryKafkaTemplate.send(topic, entry);
-                    if (entry.getItemType() != null) {
-                        entriesByItemType.merge(entry.getItemType(), 1, Integer::sum);
-                    }
+                    entries.add(xmlMapper.readValue(parser, CatalogEntry.class));
                 }
             }
         }
-        log.info("Processed Bricklink catalog entries by item type: {}", entriesByItemType);
-        entriesByItemType.forEach((itemType, entries) -> recordLoad(itemType, entries, loadEpochSecond));
-        return entriesByItemType;
-    }
-
-    private void recordLoad(String itemType, int entries, long loadEpochSecond) {
-        Integer bricklink = ExternalService.Service.BRICKLINK.getExternalServiceId();
-        int known = externalCatalogItemDao.countByExternalServiceIdAndItemTypeCode(bricklink, itemType);
-        if (entries < known * WHOLE_CATALOG_SHARE) {
-            log.warn("bricklink.catalog.load.not_recorded itemType={} entries={} knownItems={} reason=file carries "
-                    + "less than half of the known items, so it is not taken as the whole catalog of this item type",
-                    itemType, entries, known);
-            return;
+        if (entries.isEmpty()) {
+            loadService.fileRejected(fileKey, "the file lists no entry");
+            return 0;
         }
-        externalCatalogItemDao.recordCatalogLoad(bricklink, itemType, BricklinkCatalogLoad.toLoadTime(loadEpochSecond));
-        log.info("bricklink.catalog.load.recorded itemType={} entries={} knownItems={}", itemType, entries, known);
+        for (int position = 0; position < entries.size(); position++) {
+            CatalogEntry entry = entries.get(position);
+            entry.setCatalogLoadEpochSecond(loadEpochSecond);
+            entry.setCatalogLoadFileKey(fileKey);
+            entry.setCatalogLoadPosition(position);
+            entry.setCatalogLoadEntries(entries.size());
+            bricklinkCatalogEntryKafkaTemplate.send(topic, entry);
+        }
+        log.info("bricklink.catalog.load.published fileKey=\"{}\" entries={}", fileKey, entries.size());
+        return entries.size();
     }
 }
