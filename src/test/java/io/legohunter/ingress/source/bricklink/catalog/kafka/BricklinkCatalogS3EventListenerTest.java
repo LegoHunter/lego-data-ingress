@@ -1,9 +1,10 @@
 package io.legohunter.ingress.source.bricklink.catalog.kafka;
 
 import com.fasterxml.jackson.dataformat.xml.XmlMapper;
-import io.legohunter.data.dao.ExternalCatalogItemDao;
+import io.legohunter.ingress.source.bricklink.catalog.load.BricklinkCatalogLoadService;
 import io.legohunter.ingress.source.bricklink.catalog.model.CatalogEntry;
 import io.minio.MinioClient;
+import org.assertj.core.groups.Tuple;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -20,7 +21,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
-import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -30,66 +30,62 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @ExtendWith(MockitoExtension.class)
 class BricklinkCatalogS3EventListenerTest {
     private static final Instant LOAD_START = Instant.parse("2026-12-01T10:00:00.750Z");
     private static final ZonedDateTime LOAD_TIME = ZonedDateTime.of(2026, 12, 1, 10, 0, 0, 0, ZoneOffset.UTC);
-    private static final int BRICKLINK = 2;
+    private static final String FILE = "bricklink/catalog/Gear.xml";
 
     @Mock MinioClient s3Client;
     @Mock KafkaTemplate<String, CatalogEntry> kafkaTemplate;
-    @Mock ExternalCatalogItemDao externalCatalogItemDao;
+    @Mock BricklinkCatalogLoadService loadService;
 
     private BricklinkCatalogS3EventListener listener;
 
     @BeforeEach
     void setUp() {
-        listener = new BricklinkCatalogS3EventListener(s3Client, new XmlMapper(), kafkaTemplate, externalCatalogItemDao,
+        listener = new BricklinkCatalogS3EventListener(s3Client, new XmlMapper(), kafkaTemplate, loadService,
                 Clock.fixed(LOAD_START, ZoneOffset.UTC));
         ReflectionTestUtils.setField(listener, "topic", "catalog-entries");
     }
 
     @Test
-    void everyEntryCarriesTheLoadAndTheLoadIsRecordedPerItemType() throws Exception {
-        when(externalCatalogItemDao.countByExternalServiceIdAndItemTypeCode(BRICKLINK, "G")).thenReturn(3);
-        when(externalCatalogItemDao.countByExternalServiceIdAndItemTypeCode(BRICKLINK, "B")).thenReturn(0);
+    void everyEntryCarriesTheLoadItsFileItsPositionAndTheSizeOfTheFile() throws Exception {
+        int published = listener.load(catalog(item("G", "330", "Wooden Ferry"), item("G", "crane", "Crane"),
+                item("B", "b01", "Idea Book")), FILE);
 
-        Map<String, Integer> entries = listener.load(catalog(item("G", "330", "Wooden Ferry"), item("G", "crane", "Crane"),
-                item("B", "b01", "Idea Book")));
-
-        assertThat(entries).containsExactly(Map.entry("B", 1), Map.entry("G", 2));
-        ArgumentCaptor<CatalogEntry> published = ArgumentCaptor.forClass(CatalogEntry.class);
-        verify(kafkaTemplate, times(3)).send(eq("catalog-entries"), published.capture());
-        assertThat(published.getAllValues())
-                .extracting(CatalogEntry::getItemId, CatalogEntry::getCatalogLoadEpochSecond)
-                .containsExactly(org.assertj.core.groups.Tuple.tuple("330", LOAD_TIME.toEpochSecond()),
-                        org.assertj.core.groups.Tuple.tuple("crane", LOAD_TIME.toEpochSecond()),
-                        org.assertj.core.groups.Tuple.tuple("b01", LOAD_TIME.toEpochSecond()));
+        assertThat(published).isEqualTo(3);
+        ArgumentCaptor<CatalogEntry> entries = ArgumentCaptor.forClass(CatalogEntry.class);
+        verify(kafkaTemplate, times(3)).send(eq("catalog-entries"), entries.capture());
         // Whole seconds: the load record and the rows of the load must hold the same value.
-        verify(externalCatalogItemDao).recordCatalogLoad(BRICKLINK, "G", LOAD_TIME);
-        verify(externalCatalogItemDao).recordCatalogLoad(BRICKLINK, "B", LOAD_TIME);
+        assertThat(entries.getAllValues())
+                .extracting(CatalogEntry::getItemId, CatalogEntry::getCatalogLoadEpochSecond,
+                        CatalogEntry::getCatalogLoadFileKey, CatalogEntry::getCatalogLoadPosition,
+                        CatalogEntry::getCatalogLoadEntries)
+                .containsExactly(Tuple.tuple("330", LOAD_TIME.toEpochSecond(), FILE, 0, 3),
+                        Tuple.tuple("crane", LOAD_TIME.toEpochSecond(), FILE, 1, 3),
+                        Tuple.tuple("b01", LOAD_TIME.toEpochSecond(), FILE, 2, 3));
+        // The load is recorded by the load service when the last entry is stored, never here.
+        verifyNoInteractions(loadService);
     }
 
     @Test
-    void aFileThatCarriesLessThanHalfOfTheKnownItemsIsNotTakenAsTheWholeCatalog() throws Exception {
-        // BrickLink's download can be narrowed to one category. Such a file must not mark the rest as gone.
-        when(externalCatalogItemDao.countByExternalServiceIdAndItemTypeCode(BRICKLINK, "G")).thenReturn(5);
-
-        listener.load(catalog(item("G", "330", "Wooden Ferry"), item("G", "crane", "Crane")));
-
-        verify(kafkaTemplate, times(2)).send(eq("catalog-entries"), any(CatalogEntry.class));
-        verify(externalCatalogItemDao, never()).recordCatalogLoad(any(), anyString(), any());
-    }
-
-    @Test
-    void aFileThatCannotBeReadToItsEndRecordsNoLoad() {
+    void aFileThatCannotBeReadToItsEndPublishesNothing() {
         String cutOff = "<CATALOG>" + item("G", "330", "Wooden Ferry") + "<ITEM><ITEMTYPE>G</ITEMTYPE><ITEMID>cra";
 
-        assertThatThrownBy(() -> listener.load(stream(cutOff))).isInstanceOf(Exception.class);
+        assertThatThrownBy(() -> listener.load(stream(cutOff), FILE)).isInstanceOf(Exception.class);
 
-        verify(externalCatalogItemDao, never()).recordCatalogLoad(any(), anyString(), any());
+        verify(kafkaTemplate, never()).send(anyString(), any(CatalogEntry.class));
+    }
+
+    @Test
+    void aFileWithoutEntriesIsReportedAsRejected() throws Exception {
+        assertThat(listener.load(catalog(), FILE)).isZero();
+
+        verify(loadService).fileRejected(FILE, "the file lists no entry");
+        verify(kafkaTemplate, never()).send(anyString(), any(CatalogEntry.class));
     }
 
     @Test
