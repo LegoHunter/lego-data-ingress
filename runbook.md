@@ -73,6 +73,7 @@ From `application-<profile>.yml`. Kubernetes runs `<env>,kubernetes`, and the la
 | `ImageHostingScheduledSyncJob` | every 5 min, applies (`kubernetes` profile) | same | same |
 | `LegoWoodenToysCaptureJob` | weekly (Sunday 04:15) | every two weeks (1st and 15th, 04:15) | off (monthly when switched on) |
 | `RebrickableCatalogCaptureJob` | weekly (Sunday 05:15) | off | off |
+| `BricklinkCatalogCaptureJob` | weekly (Sunday 05:45), through the SANDBOX web gateway | off | off (PROD has no web gateway yet) |
 
 PROD go-live for pricing and sync is tracked in epic HOMELAB-84. When PROD runs them, the lot audit should move
 to PROD, where a SANDBOX feature deploy cannot switch it off.
@@ -856,11 +857,68 @@ covers this source.
 the parent is already stored, and the rows of one file are not written in file order, so the first load can
 leave a theme without its parent. The second load repairs it.
 
+## BrickLink catalog capture
+
+BrickLink gives its catalog as XML files on its Catalog Download page, to a signed-in member only. The capture
+asks this environment's BrickLink web gateway for them, because the gateway holds the signed-in session, and
+puts them in the uploads bucket, where the upload pipeline loads them as it loads a file uploaded by hand
+(HOMELAB-174). It reads BrickLink and the database and writes only to the bucket. What the load then does, and
+what "no longer listed" means, is in "BrickLink catalog reload" below.
+
+**What a run does** (`CatalogFileCaptureService`, with `BricklinkCatalogFileSource`):
+
+1. **Asks the gateway for four files**, one request each with a 10 second pause between them (`request-pause`):
+   the categories, then the catalog items of each configured item type (`item-types`: sets, gear, books). The
+   gateway runs each request on its one browser thread, so a download never runs beside a lot change.
+2. **Checks them, before anything is put.** Each file is read to its end. The run stops, writing nothing, when
+   a file is not a well-formed XML `CATALOG`, when an entry has no category id or no item number, when an item
+   file carries an item of another item type than the one asked for, when a file carries no rows, or when it
+   carries under 90 percent of the rows the database holds (`minimum-row-ratio`).
+3. **Puts the categories file** at `bricklink/category/<capture time>-categories.xml`.
+4. **Waits until every category of that file is in the database**, looking every 5 seconds for up to 10
+   minutes. An item is linked to its category only when the category is already there.
+5. **Puts the item files** at `bricklink/catalog/<capture time>-sets.xml`, `-gear.xml` and `-books.xml`.
+6. **Removes its own older files**, keeping the newest two per kind (`keep-files`). A file uploaded by hand is
+   never removed.
+
+**Outcomes.**
+
+| Outcome | Meaning |
+| --- | --- |
+| `COMPLETED` | All four files were put in the bucket |
+| `DRY_RUN` | All four were fetched and checked; nothing written |
+| `DEFERRED` | The gateway could not work: signed out, recovering, state unknown, busy or unreachable. Nothing written. Not a failed run and not counted as one; the next run tries again. A signed-out gateway has its own alert and is fixed by signing in (gateway runbook) |
+| `STOPPED` | A file did not pass a check, or BrickLink answered the gateway with something that is not a catalog (`UNEXPECTED_PAGE`). Nothing written. `message` says which |
+| `FAILED` | The gateway is not configured here, refused the request (caller token), or failed; a write failed; or the categories were not in the database in time |
+
+**Switches** (`lego.catalog-capture.bricklink`). `enabled` creates the capture and its endpoint;
+`scheduled.enabled` adds the scheduled run (`scheduled.cron`; the default is 05:45 every Sunday, half an hour
+after the Rebrickable capture). SANDBOX has both on. The gateway's address and caller token are those of
+`lego.bricklink.web-gateway`. PROD has no web gateway yet, so the capture cannot run there.
+
+**Run it by hand.**
+
+```bash
+# What would a run do? Fetches and checks the four files; writes nothing. It does ask BrickLink four times.
+curl -X POST "$INGRESS/internal/catalog-capture/bricklink"
+# A real run.
+curl -X POST "$INGRESS/internal/catalog-capture/bricklink?apply=true"
+# Is it still running, and how did the last run go? (kept in memory; lost when the pod restarts)
+curl "$INGRESS/internal/catalog-capture/bricklink"
+```
+
+The result is also logged as `catalog_capture.result source=bricklink_catalog`. The load reports as described
+below.
+
+**Metrics** (label `source="bricklink_catalog"`): the same as the Rebrickable capture. The alert
+`CatalogCaptureFailed` covers this source.
+
 ## BrickLink catalog reload
 
-The BrickLink catalog (sets, gear, books) and its categories are loaded from files downloaded by hand from
-BrickLink. Nothing refreshes them on a schedule, so the loaded copy ages: BrickLink adds items, renames them and
-changes item numbers. Reload when an item BrickLink shows is missing here, and before a cutover.
+The BrickLink catalog (sets, gear, books) and its categories are loaded from XML files of BrickLink's Catalog
+Download page. Where the BrickLink catalog capture runs (section above) it fetches and loads them on a
+schedule. Elsewhere the loaded copy ages: BrickLink adds items, renames them and changes item numbers. There,
+reload by hand when an item BrickLink shows is missing, and before a cutover.
 
 **What a load does.** A file put in the uploads bucket is split into one message per row, and each row is
 inserted or updated by its BrickLink item number (`BricklinkCatalogS3EventListener`, `BricklinkCatalogEntryConsumer`,
@@ -883,7 +941,7 @@ wherever the catalog item is returned. lego-data-service refuses it for a new li
 - Rows loaded before changeset `2.15.0` carry no stamp. They count as listed until the first load of their item
   type after it; that load tells which of them are gone.
 
-**Procedure**, in SANDBOX first, then DEV:
+**Procedure by hand**, where the capture does not run or cannot (gateway signed out):
 
 1. Download four XML files from BrickLink's catalog download page, signed in: Categories, and the item catalogs
    Sets, Gear and Books.

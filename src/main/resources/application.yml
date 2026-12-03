@@ -62,6 +62,26 @@ lego:
       minimum-row-ratio: 0.9
       # Fetched files kept in the bucket per kind; older ones the capture wrote are removed.
       keep-files: 2
+    # BrickLink's categories and catalog items, fetched through this environment's BrickLink web gateway
+    # (lego.bricklink.web-gateway), which holds the signed-in session the download needs. The categories file
+    # is put first and the item files only once the categories are in the database. A gateway that cannot
+    # work (signed out, recovering, busy, unreachable) puts the run off; it is not a failed run. Endpoint
+    # /internal/catalog-capture/bricklink. Off here; each profile switches it on. The remaining settings and
+    # their defaults are in BricklinkCatalogCaptureProperties and CatalogFileCaptureSettings.
+    bricklink:
+      enabled: false
+      scheduled:
+        enabled: false
+        # 05:45 every Sunday.
+        cron: "0 45 5 * * SUN"
+        lock-at-most-for: 15m
+        lock-at-least-for: 10m
+      # One file of catalog items per BrickLink item type: S sets, G gear, B books.
+      item-types: [S, G, B]
+      # Pause between two requests to the gateway.
+      request-pause: 10s
+      minimum-row-ratio: 0.9
+      keep-files: 2
   # The shared marketplace_pricing schema on the same MySQL server (HOMELAB-31/32).
   marketplace-pricing:
     schema: marketplace_pricing
