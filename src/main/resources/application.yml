@@ -46,6 +46,22 @@ lego:
       shared-picture-limit: 20
       # The run stops when it reads fewer entries than this share of what the database holds.
       minimum-entry-ratio: 0.9
+    # Rebrickable's themes and sets files, fetched from its download CDN (HOMELAB-174). The themes file is put
+    # first and the sets file only once the themes are in the database. Endpoint
+    # /internal/catalog-capture/rebrickable. Off here; each profile switches it on. The remaining settings and
+    # their defaults are in RebrickableCatalogCaptureProperties and CatalogFileCaptureSettings.
+    rebrickable:
+      enabled: false
+      scheduled:
+        enabled: false
+        # 05:15 every Sunday.
+        cron: "0 15 5 * * SUN"
+        lock-at-most-for: 15m
+        lock-at-least-for: 10m
+      # The run stops when a file carries fewer rows than this share of what the database holds.
+      minimum-row-ratio: 0.9
+      # Fetched files kept in the bucket per kind; older ones the capture wrote are removed.
+      keep-files: 2
   # The shared marketplace_pricing schema on the same MySQL server (HOMELAB-31/32).
   marketplace-pricing:
     schema: marketplace_pricing

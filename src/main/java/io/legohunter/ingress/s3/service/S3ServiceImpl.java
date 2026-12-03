@@ -3,11 +3,14 @@ package io.legohunter.ingress.s3.service;
 import io.legohunter.ingress.s3.api.S3Service;
 import io.legohunter.ingress.s3.exception.S3ObjectNotFoundException;
 import io.minio.*;
+import io.minio.messages.Item;
 import io.minio.errors.ErrorResponseException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
 
 @Service
 @RequiredArgsConstructor
@@ -88,6 +91,23 @@ public class S3ServiceImpl implements S3Service {
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
+    }
+
+    @Override
+    public List<String> listObjectKeys(String bucket, String prefix) {
+        List<String> keys = new ArrayList<>();
+        try {
+            for (Result<Item> result : s3Client.listObjects(
+                    ListObjectsArgs.builder().bucket(bucket).prefix(prefix).recursive(false).build())) {
+                Item item = result.get();
+                if (!item.isDir()) {
+                    keys.add(item.objectName());
+                }
+            }
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+        return keys;
     }
 
     private boolean isObjectNotFound(ErrorResponseException e) {
