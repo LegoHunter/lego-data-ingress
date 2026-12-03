@@ -1,5 +1,6 @@
 package io.legohunter.ingress.source.lego.woodentoys.capture;
 
+import io.legohunter.ingress.source.capture.Pauser;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;

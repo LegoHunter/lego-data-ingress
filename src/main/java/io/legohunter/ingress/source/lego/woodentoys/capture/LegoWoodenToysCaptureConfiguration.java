@@ -1,10 +1,12 @@
 package io.legohunter.ingress.source.lego.woodentoys.capture;
 
+import io.legohunter.ingress.source.capture.Pauser;
 import io.legohunter.data.dao.ExternalCatalogItemDao;
 import io.legohunter.data.dao.LegoWoodenToyCatalogDao;
 import io.legohunter.ingress.config.storage.S3BucketProperties;
 import io.legohunter.ingress.s3.api.S3Service;
 import io.legohunter.ingress.source.capture.CatalogCaptureMetrics;
+import io.legohunter.ingress.source.capture.CatalogCaptureRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -40,7 +42,7 @@ public class LegoWoodenToysCaptureConfiguration {
     }
 
     @Bean
-    LegoWoodenToysCaptureRunner legoWoodenToysCaptureRunner(
+    CatalogCaptureRunner<LegoWoodenToysCaptureResult> legoWoodenToysCaptureRunner(
             LegoWoodenToysCaptureService captureService,
             CatalogCaptureMetrics metrics
     ) {
@@ -49,6 +51,6 @@ public class LegoWoodenToysCaptureConfiguration {
             thread.setDaemon(true);
             return thread;
         });
-        return new LegoWoodenToysCaptureRunner(captureService, metrics, executor);
+        return new CatalogCaptureRunner<>(new LegoWoodenToysCapture(captureService), metrics, executor);
     }
 }

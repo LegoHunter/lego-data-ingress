@@ -1,4 +1,4 @@
-package io.legohunter.ingress.source.lego.woodentoys.capture;
+package io.legohunter.ingress.source.capture;
 
 import java.time.Duration;
 
