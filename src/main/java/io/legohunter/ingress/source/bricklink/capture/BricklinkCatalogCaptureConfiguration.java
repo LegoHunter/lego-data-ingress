@@ -36,7 +36,7 @@ public class BricklinkCatalogCaptureConfiguration {
             CatalogCaptureMetrics metrics
     ) {
         GatewayCatalogDownloader downloader = new GatewayCatalogDownloader(gatewayProperties,
-                properties.getConnectTimeout(), properties.getRequestTimeout());
+                properties.getConnectTimeout(), properties.getRequestTimeout(), properties.getMaxFileBytes());
         CatalogFileCaptureService capture = new CatalogFileCaptureService(
                 new BricklinkCatalogFileSource(properties, downloader),
                 properties,

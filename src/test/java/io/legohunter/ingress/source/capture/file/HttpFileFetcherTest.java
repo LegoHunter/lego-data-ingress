@@ -94,7 +94,7 @@ class HttpFileFetcherTest {
         assertThatThrownBy(() -> fetcher(5).get(base + "/sets.csv.gz"))
                 .isInstanceOfSatisfying(CatalogFileException.class,
                         e -> assertThat(e.reason()).isEqualTo(Reason.CHECK))
-                .hasMessageContaining("over the limit of 5");
+                .hasMessageContaining("more than the limit of 5 bytes");
     }
 
     @Test

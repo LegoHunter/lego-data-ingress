@@ -3,11 +3,13 @@ package io.legohunter.ingress.source.bricklink.capture;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.legohunter.ingress.marketplace.bricklink.BricklinkWebGatewayProperties;
+import io.legohunter.ingress.source.capture.file.BoundedBody;
 import io.legohunter.ingress.source.capture.file.CatalogFileException;
 import io.legohunter.ingress.source.capture.file.CatalogFileException.Reason;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -38,12 +40,14 @@ public class GatewayCatalogDownloader {
 
     private final BricklinkWebGatewayProperties gateway;
     private final Duration requestTimeout;
+    private final long maxBytes;
     private final HttpClient httpClient;
 
     public GatewayCatalogDownloader(BricklinkWebGatewayProperties gateway, Duration connectTimeout,
-                                    Duration requestTimeout) {
+                                    Duration requestTimeout, long maxBytes) {
         this.gateway = gateway;
         this.requestTimeout = requestTimeout;
+        this.maxBytes = maxBytes;
         this.httpClient = HttpClient.newBuilder().connectTimeout(connectTimeout).build();
     }
 
@@ -69,9 +73,13 @@ public class GatewayCatalogDownloader {
                 .header("Authorization", "Bearer " + gateway.getCallerToken())
                 .GET()
                 .build();
-        HttpResponse<byte[]> response;
+        int status;
+        byte[] body;
         try {
-            response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            status = response.statusCode();
+            // Held whole (it is checked before it is put), but never more than the limit.
+            body = BoundedBody.read(response.body(), maxBytes, "the BrickLink web gateway, for " + what);
         } catch (IOException e) {
             // Connection refused, timeout, no route: the gateway pod is down or restarting.
             log.warn("bricklink.web_gateway.unreachable what=\"{}\" error={}", what, e.getClass().getSimpleName());
@@ -81,13 +89,13 @@ public class GatewayCatalogDownloader {
             Thread.currentThread().interrupt();
             throw new CatalogFileException(Reason.REQUEST, "the request for %s was interrupted".formatted(what), e);
         }
-        if (response.statusCode() == 200) {
-            return response.body();
+        if (status == 200) {
+            return body;
         }
-        String code = "HTTP_" + response.statusCode();
+        String code = "HTTP_" + status;
         String message = "";
         try {
-            JsonNode json = MAPPER.readTree(new String(response.body(), StandardCharsets.UTF_8));
+            JsonNode json = MAPPER.readTree(new String(body, StandardCharsets.UTF_8));
             if (json != null && json.hasNonNull("code")) {
                 code = json.get("code").asText();
                 message = json.path("message").asText("");

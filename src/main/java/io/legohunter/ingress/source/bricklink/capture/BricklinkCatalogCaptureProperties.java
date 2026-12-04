@@ -28,6 +28,8 @@ public class BricklinkCatalogCaptureProperties extends CatalogFileCaptureSetting
     private Duration connectTimeout = Duration.ofSeconds(5);
     /** Longer than the gateway's own two-minute wait for its queue. */
     private Duration requestTimeout = Duration.ofMinutes(3);
+    /** A file larger than this is refused and reading it stops. The largest, gear, is about 9.4 MB. */
+    private long maxFileBytes = 50_000_000L;
 
     public BricklinkCatalogCaptureProperties() {
         // Four requests to BrickLink per run, through the owner's session: leave room between them.

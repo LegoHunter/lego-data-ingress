@@ -40,6 +40,7 @@ class BricklinkCatalogFileSourceTest {
     private int status = 200;
     private String body;
     private HttpServer server;
+    private long maxBytes = 1_000_000;
     private final BricklinkWebGatewayProperties gateway = new BricklinkWebGatewayProperties();
     private final BricklinkCatalogCaptureProperties properties = new BricklinkCatalogCaptureProperties();
 
@@ -69,7 +70,7 @@ class BricklinkCatalogFileSourceTest {
 
     private BricklinkCatalogFileSource source() {
         return new BricklinkCatalogFileSource(properties,
-                new GatewayCatalogDownloader(gateway, Duration.ofSeconds(2), Duration.ofSeconds(5)));
+                new GatewayCatalogDownloader(gateway, Duration.ofSeconds(2), Duration.ofSeconds(5), maxBytes));
     }
 
     private static String items(String itemType, String... itemIds) {
@@ -190,6 +191,17 @@ class BricklinkCatalogFileSourceTest {
         assertThatThrownBy(() -> source().fetch(BricklinkCatalogFileSource.CATEGORIES))
                 .isInstanceOfSatisfying(CatalogFileException.class, e -> assertThat(e.reason()).isEqualTo(Reason.REQUEST))
                 .hasMessageContaining("HTTP_502");
+    }
+
+    @Test
+    void aFileOverTheLimitStopsTheRun() {
+        maxBytes = CATEGORIES.getBytes(StandardCharsets.UTF_8).length - 1;
+        assertThatThrownBy(() -> source().fetch(BricklinkCatalogFileSource.CATEGORIES))
+                .isInstanceOfSatisfying(CatalogFileException.class, e -> assertThat(e.reason()).isEqualTo(Reason.CHECK))
+                .hasMessageContaining("more than the limit");
+
+        maxBytes = CATEGORIES.getBytes(StandardCharsets.UTF_8).length;
+        assertThat(source().fetch(BricklinkCatalogFileSource.CATEGORIES)).hasSize((int) maxBytes);
     }
 
     @Test

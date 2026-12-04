@@ -5,6 +5,7 @@ import io.legohunter.ingress.source.capture.file.CatalogFileException.Reason;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -13,7 +14,8 @@ import java.time.Duration;
 
 /**
  * Fetches a file with a plain HTTP GET. A server error (5xx) or a connection failure is tried again after a
- * pause, up to {@code maxAttempts}; any other answer than 200 fails at once.
+ * pause, up to {@code maxAttempts}; any other answer than 200 fails at once. The file is returned whole, in
+ * memory; reading stops with a failed check at the first byte over {@code maxBytes}.
  */
 @Slf4j
 public class HttpFileFetcher {
@@ -54,16 +56,13 @@ public class HttpFileFetcher {
             String failure;
             Throwable cause = null;
             try {
-                HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
+                HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
                 int status = response.statusCode();
                 if (status == 200) {
-                    byte[] body = response.body();
-                    if (body.length > maxBytes) {
-                        throw new CatalogFileException(Reason.CHECK,
-                                "%s answered %d bytes, over the limit of %d".formatted(url, body.length, maxBytes));
-                    }
-                    return body;
+                    // Held whole (it is checked before it is put), but never more than the limit.
+                    return BoundedBody.read(response.body(), maxBytes, url);
                 }
+                response.body().close();
                 failure = "status " + status;
                 if (status < 500) {
                     throw new CatalogFileException(Reason.REQUEST, url + " answered " + failure);
