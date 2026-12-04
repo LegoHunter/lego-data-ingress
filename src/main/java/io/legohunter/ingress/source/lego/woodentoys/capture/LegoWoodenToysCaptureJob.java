@@ -1,5 +1,6 @@
 package io.legohunter.ingress.source.lego.woodentoys.capture;
 
+import io.legohunter.ingress.source.capture.CatalogCaptureRunner;
 import lombok.RequiredArgsConstructor;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -19,7 +20,7 @@ import org.springframework.stereotype.Component;
         havingValue = "true"
 )
 public class LegoWoodenToysCaptureJob {
-    private final LegoWoodenToysCaptureRunner runner;
+    private final CatalogCaptureRunner<LegoWoodenToysCaptureResult> runner;
 
     @Scheduled(cron = "${lego.catalog-capture.lego-wooden-toys.scheduled.cron:0 15 4 2 * *}")
     @SchedulerLock(

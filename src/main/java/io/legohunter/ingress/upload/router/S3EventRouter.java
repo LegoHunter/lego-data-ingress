@@ -104,6 +104,12 @@ public class S3EventRouter {
             return;
         }
 
+        if (key != null && (key.startsWith("bricklink/") || key.startsWith("rebrickable/"))) {
+            // A catalog file capture removes the older files it wrote, and a person may remove an uploaded one.
+            log.debug("Not routing delete event with key {}", key);
+            return;
+        }
+
         throw new IllegalArgumentException("Unsupported bucket [%s] and key [%s] for delete routing".formatted(bucket, key));
     }
 

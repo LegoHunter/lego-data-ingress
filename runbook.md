@@ -72,6 +72,8 @@ From `application-<profile>.yml`. Kubernetes runs `<env>,kubernetes`, and the la
 | `FulfillmentScheduledSyncJob` | maps only (apply off) | maps only (apply off) | hourly, applies |
 | `ImageHostingScheduledSyncJob` | every 5 min, applies (`kubernetes` profile) | same | same |
 | `LegoWoodenToysCaptureJob` | weekly (Sunday 04:15) | every two weeks (1st and 15th, 04:15) | off (monthly when switched on) |
+| `RebrickableCatalogCaptureJob` | weekly (Sunday 05:15) | off | off |
+| `BricklinkCatalogCaptureJob` | weekly (Sunday 05:45), through the SANDBOX web gateway | off | off (PROD has no web gateway yet) |
 
 PROD go-live for pricing and sync is tracked in epic HOMELAB-84. When PROD runs them, the lot audit should move
 to PROD, where a SANDBOX feature deploy cannot switch it off.
@@ -794,11 +796,129 @@ After a load, a dry run of the capture must report `entriesChanged` 0.
 capture (the bucket has no expiry), and the object of any picture that is not in the database yet. After a
 load with no rejected picture, `lego/wooden-toys/images/` is empty.
 
+## Rebrickable catalog capture
+
+Rebrickable publishes its themes and sets as two gzip CSV files and rebuilds them daily. The capture fetches
+both and puts them in this environment's uploads bucket, where the upload pipeline loads them as it loads a
+file uploaded by hand (HOMELAB-174). It reads Rebrickable and the database and writes only to the bucket.
+
+**What a run does** (`CatalogFileCaptureService`, with `RebrickableCatalogFileSource`):
+
+1. **Fetches both files**, themes first, with a pause between the two requests. A server error is tried again.
+2. **Checks them, before anything is put.** Each file is read to its end as the load will read it. The run
+   stops, writing nothing, when a file is not a gzip CSV file with the columns the load reads, when it has a
+   row without its key, when it carries no rows, or when it carries under 90 percent of the rows the database
+   holds (`minimum-row-ratio`). A changed download must not look like an emptied catalog.
+3. **Puts the themes file** at `rebrickable/category/<capture time>-themes.csv.gz`.
+4. **Waits until every theme of that file is in the database**, looking every 5 seconds for up to 10 minutes
+   (`category-load-poll`, `category-load-timeout`). A set is linked to its theme only when the theme is already
+   there, and the link is not repaired later.
+5. **Puts the sets file** at `rebrickable/catalog/<capture time>-sets.csv.gz`.
+6. **Removes its own older files**, keeping the newest two per kind (`keep-files`). Only a key of the form
+   `<capture time>-themes.csv.gz` or `<capture time>-sets.csv.gz` is the capture's own; a file uploaded by hand
+   is never removed.
+
+There is no "unchanged": every run that passes the checks is loaded.
+
+**Outcomes.**
+
+| Outcome | Meaning |
+| --- | --- |
+| `COMPLETED` | Both files were put in the bucket |
+| `DRY_RUN` | Both files were fetched and checked; nothing written |
+| `STOPPED` | A file did not pass a check; nothing written. `message` says which |
+| `FAILED` | A request or a write failed after its retries, or the themes were not in the database in time. When the themes were late, the themes file is in the bucket and the sets file is not |
+
+**Switches** (`lego.catalog-capture.rebrickable`). `enabled` creates the capture and its endpoint;
+`scheduled.enabled` adds the scheduled run (`scheduled.cron`; the default is 05:15 every Sunday). SANDBOX has
+both on. The scheduled run starts the capture in the background, so it does not hold up the other scheduled
+jobs.
+
+**Run it by hand.**
+
+```bash
+# What would a run do? Fetches and checks both files; writes nothing.
+curl -X POST "$INGRESS/internal/catalog-capture/rebrickable"
+# A real run.
+curl -X POST "$INGRESS/internal/catalog-capture/rebrickable?apply=true"
+# Is it still running, and how did the last run go? (kept in memory; lost when the pod restarts)
+curl "$INGRESS/internal/catalog-capture/rebrickable"
+```
+
+The result lists each file with its size, its rows, the rows the database held, and the key it was put at. It
+is also logged as `catalog_capture.result source=rebrickable_catalog`. The load itself reports as before:
+`Processed <n> Rebrickable category entries.` and `Processed <n> Rebrickable catalog entries.`
+
+**Metrics** (label `source="rebrickable_catalog"`): the same as the wooden toys capture, without the attention
+gauge. `catalog_capture_entries_current` is the rows of both files together. The alert `CatalogCaptureFailed`
+covers this source.
+
+**First load into an empty database.** Run the capture twice. A theme is linked to its parent theme only when
+the parent is already stored, and the rows of one file are not written in file order, so the first load can
+leave a theme without its parent. The second load repairs it.
+
+## BrickLink catalog capture
+
+BrickLink gives its catalog as XML files on its Catalog Download page, to a signed-in member only. The capture
+asks this environment's BrickLink web gateway for them, because the gateway holds the signed-in session, and
+puts them in the uploads bucket, where the upload pipeline loads them as it loads a file uploaded by hand
+(HOMELAB-174). It reads BrickLink and the database and writes only to the bucket. What the load then does, and
+what "no longer listed" means, is in "BrickLink catalog reload" below.
+
+**What a run does** (`CatalogFileCaptureService`, with `BricklinkCatalogFileSource`):
+
+1. **Asks the gateway for four files**, one request each with a 10 second pause between them (`request-pause`):
+   the categories, then the catalog items of each configured item type (`item-types`: sets, gear, books). The
+   gateway runs each request on its one browser thread, so a download never runs beside a lot change.
+2. **Checks them, before anything is put.** Each file is read to its end. The run stops, writing nothing, when
+   a file is not a well-formed XML `CATALOG`, when an entry has no category id or no item number, when an item
+   file carries an item of another item type than the one asked for, when a file carries no rows, or when it
+   carries under 90 percent of the rows the database holds (`minimum-row-ratio`).
+3. **Puts the categories file** at `bricklink/category/<capture time>-categories.xml`.
+4. **Waits until every category of that file is in the database**, looking every 5 seconds for up to 10
+   minutes. An item is linked to its category only when the category is already there.
+5. **Puts the item files** at `bricklink/catalog/<capture time>-sets.xml`, `-gear.xml` and `-books.xml`.
+6. **Removes its own older files**, keeping the newest two per kind (`keep-files`). A file uploaded by hand is
+   never removed.
+
+**Outcomes.**
+
+| Outcome | Meaning |
+| --- | --- |
+| `COMPLETED` | All four files were put in the bucket |
+| `DRY_RUN` | All four were fetched and checked; nothing written |
+| `DEFERRED` | The gateway could not work: signed out, recovering, state unknown, busy or unreachable. Nothing written. Not a failed run and not counted as one; the next run tries again. A signed-out gateway has its own alert and is fixed by signing in (gateway runbook) |
+| `STOPPED` | A file did not pass a check, or BrickLink answered the gateway with something that is not a catalog (`UNEXPECTED_PAGE`). Nothing written. `message` says which |
+| `FAILED` | The gateway is not configured here, refused the request (caller token), or failed; a write failed; or the categories were not in the database in time |
+
+**Switches** (`lego.catalog-capture.bricklink`). `enabled` creates the capture and its endpoint;
+`scheduled.enabled` adds the scheduled run (`scheduled.cron`; the default is 05:45 every Sunday, half an hour
+after the Rebrickable capture). SANDBOX has both on. The gateway's address and caller token are those of
+`lego.bricklink.web-gateway`. PROD has no web gateway yet, so the capture cannot run there.
+
+**Run it by hand.**
+
+```bash
+# What would a run do? Fetches and checks the four files; writes nothing. It does ask BrickLink four times.
+curl -X POST "$INGRESS/internal/catalog-capture/bricklink"
+# A real run.
+curl -X POST "$INGRESS/internal/catalog-capture/bricklink?apply=true"
+# Is it still running, and how did the last run go? (kept in memory; lost when the pod restarts)
+curl "$INGRESS/internal/catalog-capture/bricklink"
+```
+
+The result is also logged as `catalog_capture.result source=bricklink_catalog`. The load reports as described
+below.
+
+**Metrics** (label `source="bricklink_catalog"`): the same as the Rebrickable capture. The alert
+`CatalogCaptureFailed` covers this source.
+
 ## BrickLink catalog reload
 
-The BrickLink catalog (sets, gear, books) and its categories are loaded from files downloaded by hand from
-BrickLink. Nothing refreshes them on a schedule, so the loaded copy ages: BrickLink adds items, renames them and
-changes item numbers. Reload when an item BrickLink shows is missing here, and before a cutover.
+The BrickLink catalog (sets, gear, books) and its categories are loaded from XML files of BrickLink's Catalog
+Download page. Where the BrickLink catalog capture runs (section above) it fetches and loads them on a
+schedule. Elsewhere the loaded copy ages: BrickLink adds items, renames them and changes item numbers. There,
+reload by hand when an item BrickLink shows is missing, and before a cutover.
 
 **What a load does.** A file put in the uploads bucket is split into one message per row, and each row is
 inserted or updated by its BrickLink item number (`BricklinkCatalogS3EventListener`, `BricklinkCatalogEntryConsumer`,
@@ -855,7 +975,7 @@ curl "$INGRESS/internal/catalog-load/bricklink"
 - The first load after this report was introduced counts every gear and book row as changed: their stored
   address is corrected from the set form (`?S=`) to the form of their item type (`?G=`, `?B=`).
 
-**Procedure**, in SANDBOX first, then DEV:
+**Procedure by hand**, where the capture does not run or cannot (gateway signed out):
 
 1. Download four XML files from BrickLink's catalog download page, signed in: Categories, and the item catalogs
    Sets, Gear and Books.

@@ -150,6 +150,19 @@ class S3EventRouterTest {
         verifyNoInteractions(kafkaTemplate);
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "rebrickable/catalog/20261206T101500Z-sets.csv.gz",
+            "rebrickable/category/20261206T101500Z-themes.csv.gz",
+            "bricklink/catalog/Sets (4).xml",
+            "bricklink/category/20261206T104500Z-categories.xml"
+    })
+    void routeDelete_leavesADeletedCatalogFileUnrouted(String key) {
+        router.routeDelete(deleteEvent("lego-uploads-sandbox", key));
+
+        verifyNoInteractions(kafkaTemplate);
+    }
+
     private static ObjectUploadedEvent uploadEvent(String bucket, String key) {
         return ObjectUploadedEvent.builder()
                 .bucket(bucket)

@@ -61,6 +61,21 @@ lego:
         enabled: true
         # 04:15 every Sunday.
         cron: "0 15 4 * * SUN"
+    # Rebrickable's themes and sets files are fetched every 7 days here (HOMELAB-174), and by hand.
+    rebrickable:
+      enabled: true
+      scheduled:
+        enabled: true
+        # 05:15 every Sunday.
+        cron: "0 15 5 * * SUN"
+    # BrickLink's categories, sets, gear and books are fetched every 7 days here, through the SANDBOX
+    # web gateway, and by hand.
+    bricklink:
+      enabled: true
+      scheduled:
+        enabled: true
+        # 05:45 every Sunday.
+        cron: "0 45 5 * * SUN"
   s3:
     # silo-dev serves SANDBOX and DEV (HOMELAB-54); each environment has its own S3 user and buckets.
     url: http://silo-dev.silo-dev.svc.cluster.local:9000

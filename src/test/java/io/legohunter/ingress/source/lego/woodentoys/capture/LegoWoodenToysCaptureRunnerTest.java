@@ -1,10 +1,11 @@
 package io.legohunter.ingress.source.lego.woodentoys.capture;
 
+import io.legohunter.ingress.source.capture.CatalogCaptureController;
 import io.legohunter.ingress.source.capture.CatalogCaptureMetrics;
+import io.legohunter.ingress.source.capture.CatalogCaptureRunner;
 import io.legohunter.ingress.source.lego.woodentoys.capture.LegoWoodenToysCaptureResult.Outcome;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 
 import java.time.Instant;
@@ -19,6 +20,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+/** The wooden toys capture on the shared runner and endpoint: what it records and answers is unchanged. */
 class LegoWoodenToysCaptureRunnerTest {
     private static final Instant ENDED = Instant.parse("2026-12-02T04:40:00Z");
 
@@ -26,8 +28,8 @@ class LegoWoodenToysCaptureRunnerTest {
     private final LegoWoodenToysCaptureService service = mock(LegoWoodenToysCaptureService.class);
     private final List<Runnable> queued = new ArrayList<>();
     private final Executor executor = queued::add;
-    private final LegoWoodenToysCaptureRunner runner =
-            new LegoWoodenToysCaptureRunner(service, new CatalogCaptureMetrics(registry), executor);
+    private final CatalogCaptureRunner<LegoWoodenToysCaptureResult> runner = new CatalogCaptureRunner<>(
+            new LegoWoodenToysCapture(service), new CatalogCaptureMetrics(registry), executor);
 
     @Test
     void aRunRecordsItsResultAndMetrics() {
@@ -99,21 +101,18 @@ class LegoWoodenToysCaptureRunnerTest {
     }
 
     @Test
-    @SuppressWarnings("unchecked")
     void theEndpointAnswers202Then409AndNotFoundWhenTheCaptureIsOff() {
         when(service.capture(anyBoolean(), anyBoolean())).thenReturn(result(Outcome.DRY_RUN, false, 667, List.of()));
-        ObjectProvider<LegoWoodenToysCaptureRunner> on = mock(ObjectProvider.class);
-        when(on.getIfAvailable()).thenReturn(runner);
-        ObjectProvider<LegoWoodenToysCaptureRunner> off = mock(ObjectProvider.class);
 
-        LegoWoodenToysCaptureController controller = new LegoWoodenToysCaptureController(on);
-        assertThat(controller.start(false, false).getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
-        assertThat(controller.start(false, false).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(controller.status().getBody().running()).isTrue();
+        CatalogCaptureController controller = new CatalogCaptureController(List.of(runner));
+        assertThat(controller.start("lego-wooden-toys", false, false).getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        assertThat(controller.start("lego-wooden-toys", false, false).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(controller.status("lego-wooden-toys").getBody().running()).isTrue();
+        assertThat(controller.start("no-such-capture", true, false).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
 
-        LegoWoodenToysCaptureController disabled = new LegoWoodenToysCaptureController(off);
-        assertThat(disabled.start(true, false).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-        assertThat(disabled.status().getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        CatalogCaptureController disabled = new CatalogCaptureController(List.of());
+        assertThat(disabled.start("lego-wooden-toys", true, false).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(disabled.status("lego-wooden-toys").getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     private static LegoWoodenToysCaptureResult result(Outcome outcome, boolean apply, int entries, List<String> problems) {

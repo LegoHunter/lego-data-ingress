@@ -1,5 +1,6 @@
 package io.legohunter.ingress.source.lego.woodentoys.capture;
 
+import io.legohunter.ingress.source.capture.Pauser;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
