@@ -1,8 +1,9 @@
 package io.legohunter.ingress.source.bricklink.catalog.kafka;
 
 import com.fasterxml.jackson.dataformat.xml.XmlMapper;
-import io.legohunter.ingress.source.bricklink.catalog.load.BricklinkCatalogLoadService;
 import io.legohunter.ingress.source.bricklink.catalog.model.CatalogEntry;
+import io.legohunter.ingress.source.load.CatalogFileLoadTracker;
+import io.legohunter.ingress.source.load.CatalogFileLoads;
 import io.minio.MinioClient;
 import org.assertj.core.groups.Tuple;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,6 +28,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -40,13 +42,15 @@ class BricklinkCatalogS3EventListenerTest {
 
     @Mock MinioClient s3Client;
     @Mock KafkaTemplate<String, CatalogEntry> kafkaTemplate;
-    @Mock BricklinkCatalogLoadService loadService;
+    @Mock CatalogFileLoads loads;
+    @Mock CatalogFileLoadTracker tracker;
 
     private BricklinkCatalogS3EventListener listener;
 
     @BeforeEach
     void setUp() {
-        listener = new BricklinkCatalogS3EventListener(s3Client, new XmlMapper(), kafkaTemplate, loadService,
+        lenient().when(loads.bricklinkItems()).thenReturn(tracker);
+        listener = new BricklinkCatalogS3EventListener(s3Client, new XmlMapper(), kafkaTemplate, loads,
                 Clock.fixed(LOAD_START, ZoneOffset.UTC));
         ReflectionTestUtils.setField(listener, "topic", "catalog-entries");
     }
@@ -67,8 +71,8 @@ class BricklinkCatalogS3EventListenerTest {
                 .containsExactly(Tuple.tuple("330", LOAD_TIME.toEpochSecond(), FILE, 0, 3),
                         Tuple.tuple("crane", LOAD_TIME.toEpochSecond(), FILE, 1, 3),
                         Tuple.tuple("b01", LOAD_TIME.toEpochSecond(), FILE, 2, 3));
-        // The load is recorded by the load service when the last entry is stored, never here.
-        verifyNoInteractions(loadService);
+        // The load is recorded by the tracker when the last entry is stored, never here.
+        verifyNoInteractions(tracker);
     }
 
     @Test
@@ -84,7 +88,7 @@ class BricklinkCatalogS3EventListenerTest {
     void aFileWithoutEntriesIsReportedAsRejected() throws Exception {
         assertThat(listener.load(catalog(), FILE)).isZero();
 
-        verify(loadService).fileRejected(FILE, "the file lists no entry");
+        verify(tracker).fileRejected(FILE, "the file lists no entry");
         verify(kafkaTemplate, never()).send(anyString(), any(CatalogEntry.class));
     }
 
