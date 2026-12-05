@@ -1,9 +1,12 @@
 package io.legohunter.ingress.source.rebrickable.catalog.model;
 
+import io.legohunter.ingress.source.load.LoadStampedEntry;
+import lombok.EqualsAndHashCode;
 import lombok.Data;
 
 @Data
-public class RebrickableCatalogEntry {
+@EqualsAndHashCode(callSuper = false)
+public class RebrickableCatalogEntry extends LoadStampedEntry {
     private String setNum;
     private String name;
     private Integer year;
