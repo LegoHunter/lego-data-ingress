@@ -11,8 +11,8 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
- * Shows how the load of a kind of catalog file is going: {@code bricklink-categories}, {@code rebrickable-themes}
- * or {@code rebrickable-sets}. A load is not started here: it starts when a file arrives in the uploads bucket.
+ * Shows how the load of a kind of catalog file is going: {@code bricklink} (its item catalog),
+ * {@code bricklink-categories}, {@code rebrickable-themes} or {@code rebrickable-sets}. A load is not started here: it starts when a file arrives in the uploads bucket.
  */
 @RestController
 @RequiredArgsConstructor

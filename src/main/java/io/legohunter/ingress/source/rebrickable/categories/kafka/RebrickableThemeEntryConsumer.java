@@ -52,7 +52,7 @@ public class RebrickableThemeEntryConsumer {
             outcome = EntryOutcome.REJECTED;
             rejection = "theme %s: %s".formatted(entry.getId(), CatalogFileLoadTracker.reason(e));
         }
-        loads.rebrickableThemes().record(entry, outcome, rejection);
+        loads.rebrickableThemes().record(entry, null, outcome, rejection);
     }
 
     private EntryOutcome store(RebrickableThemeEntry entry) {

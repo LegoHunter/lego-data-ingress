@@ -49,7 +49,7 @@ public class BricklinkCategoryEntryConsumer {
             outcome = EntryOutcome.REJECTED;
             rejection = "category %s: %s".formatted(entry.getCategory(), CatalogFileLoadTracker.reason(e));
         }
-        loads.bricklinkCategories().record(entry, outcome, rejection);
+        loads.bricklinkCategories().record(entry, null, outcome, rejection);
     }
 
     private EntryOutcome store(CategoryEntry entry) {

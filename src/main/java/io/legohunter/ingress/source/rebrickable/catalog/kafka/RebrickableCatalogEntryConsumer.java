@@ -35,7 +35,7 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class RebrickableCatalogEntryConsumer {
     private static final int REBRICKABLE = ExternalService.Service.REBRICKABLE.getExternalServiceId();
-    private static final String SET = "S";
+    private static final String SET = CatalogFileLoads.SET;
 
     private final ExternalCatalogItemDao externalCatalogItemDao;
     private final ExternalCategoryDao externalCategoryDao;
@@ -61,7 +61,7 @@ public class RebrickableCatalogEntryConsumer {
             outcome = EntryOutcome.REJECTED;
             rejection = "set %s: %s".formatted(entry.getSetNum(), CatalogFileLoadTracker.reason(e));
         }
-        loads.rebrickableSets().record(entry, outcome, rejection);
+        loads.rebrickableSets().record(entry, SET, outcome, rejection);
     }
 
     private EntryOutcome store(RebrickableCatalogEntry entry) {

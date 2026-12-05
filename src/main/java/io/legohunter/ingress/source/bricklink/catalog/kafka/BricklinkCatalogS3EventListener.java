@@ -4,7 +4,9 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.dataformat.xml.XmlMapper;
 import io.legohunter.ingress.common.kafka.event.ObjectUploadedEvent;
-import io.legohunter.ingress.source.bricklink.catalog.load.BricklinkCatalogLoadService;
+import io.legohunter.ingress.source.load.CatalogFileLoadTracker;
+import io.legohunter.ingress.source.load.CatalogFileLoads;
+import io.legohunter.ingress.source.load.LoadStampedEntry;
 import io.legohunter.ingress.source.bricklink.catalog.model.CatalogEntry;
 import io.minio.GetObjectArgs;
 import io.minio.MinioClient;
@@ -28,7 +30,7 @@ import java.util.List;
  * <p>BrickLink renumbers and removes catalog items, and its file only says what exists now. So every entry
  * of one file is stamped with the start of this load. The file is read to its end before anything is published,
  * so that every entry can also say which file it is from, its position and how many entries the file has.
- * {@link BricklinkCatalogLoadService} counts the entries as they are stored and records the load when the last
+ * The load tracker ({@link CatalogFileLoads#bricklinkItems()}) counts the entries as they are stored and records the load when the last
  * one is in. Nothing is recorded here, and nothing is deleted.
  *
  * <p>A file that cannot be read to its end publishes nothing and is reported as rejected.
@@ -41,7 +43,7 @@ public class BricklinkCatalogS3EventListener {
     private final MinioClient s3Client;
     private final XmlMapper xmlMapper;
     private final KafkaTemplate<String, CatalogEntry> bricklinkCatalogEntryKafkaTemplate;
-    private final BricklinkCatalogLoadService loadService;
+    private final CatalogFileLoads loads;
     private final Clock clock;
 
     @Value("${kafka.topic-configuration.bricklink-catalog-entry.topic}")
@@ -60,7 +62,7 @@ public class BricklinkCatalogS3EventListener {
             load(inputStream, key);
         } catch (Exception e) {
             log.error("Failed to load Bricklink catalog file bucket={}, key={}", bucket, key, e);
-            loadService.fileRejected(key, "the file could not be read: " + BricklinkCatalogLoadService.reason(e));
+            loads.bricklinkItems().fileRejected(key, "the file could not be read: " + CatalogFileLoadTracker.reason(e));
         }
     }
 
@@ -81,17 +83,11 @@ public class BricklinkCatalogS3EventListener {
             }
         }
         if (entries.isEmpty()) {
-            loadService.fileRejected(fileKey, "the file lists no entry");
+            loads.bricklinkItems().fileRejected(fileKey, "the file lists no entry");
             return 0;
         }
-        for (int position = 0; position < entries.size(); position++) {
-            CatalogEntry entry = entries.get(position);
-            entry.setCatalogLoadEpochSecond(loadEpochSecond);
-            entry.setCatalogLoadFileKey(fileKey);
-            entry.setCatalogLoadPosition(position);
-            entry.setCatalogLoadEntries(entries.size());
-            bricklinkCatalogEntryKafkaTemplate.send(topic, entry);
-        }
+        LoadStampedEntry.stampAll(entries, fileKey, loadEpochSecond);
+        entries.forEach(entry -> bricklinkCatalogEntryKafkaTemplate.send(topic, entry));
         log.info("bricklink.catalog.load.published fileKey=\"{}\" entries={}", fileKey, entries.size());
         return entries.size();
     }

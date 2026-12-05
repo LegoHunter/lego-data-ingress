@@ -6,12 +6,16 @@ import io.legohunter.data.dao.ExternalCategoryDao;
 import io.legohunter.data.dto.ExternalCatalogItem;
 import io.legohunter.data.dto.ExternalCatalogItemCategory;
 import io.legohunter.data.dto.ExternalCategory;
-import io.legohunter.ingress.source.bricklink.catalog.load.BricklinkCatalogLoadService;
-import io.legohunter.ingress.source.bricklink.catalog.load.BricklinkCatalogLoadService.EntryOutcome;
 import io.legohunter.ingress.source.bricklink.catalog.model.CatalogEntry;
+import io.legohunter.ingress.source.load.CatalogFileLoadTracker;
+import io.legohunter.ingress.source.load.CatalogFileLoadTracker.EntryOutcome;
+import io.legohunter.ingress.source.load.CatalogFileLoads;
+import io.legohunter.ingress.source.load.LoadStampedEntry;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatcher;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -21,15 +25,14 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -37,15 +40,26 @@ class BricklinkCatalogEntryConsumerTest {
     private static final int BRICKLINK = 2;
     private static final long LOAD = Instant.parse("2026-12-02T14:30:55Z").getEpochSecond();
     private static final String FILE = "bricklink/catalog/Gear.xml";
-    private static final String LOAD_KEY = FILE + "@" + LOAD;
     private static final String FERRY_URL = "https://www.bricklink.com/v2/catalog/catalogitem.page?G=330";
 
     @Mock ExternalCatalogItemDao externalCatalogItemDao;
     @Mock ExternalCategoryDao externalCategoryDao;
     @Mock ExternalCatalogItemCategoryDao externalCatalogItemCategoryDao;
-    @Mock BricklinkCatalogLoadService loadService;
+    @Mock CatalogFileLoads loads;
+    @Mock CatalogFileLoadTracker tracker;
 
     @InjectMocks BricklinkCatalogEntryConsumer consumer;
+
+    @BeforeEach
+    void theItemLoadTracker() {
+        lenient().when(loads.bricklinkItems()).thenReturn(tracker);
+    }
+
+    /** The entry of this file and load at a position: what the tracker needs to count it once. */
+    private static ArgumentMatcher<LoadStampedEntry> at(int position, int total) {
+        return entry -> FILE.equals(entry.getCatalogLoadFileKey()) && entry.getCatalogLoadEpochSecond() == LOAD
+                && entry.getCatalogLoadPosition() == position && entry.getCatalogLoadEntries() == total;
+    }
 
     @Test
     void aNewEntryIsStoredWithTheLoadTimeAndCountedAsAdded() {
@@ -70,7 +84,7 @@ class BricklinkCatalogEntryConsumerTest {
         verify(externalCatalogItemCategoryDao).upsert(category.capture());
         assertThat(category.getValue().getExternalCatalogItemId()).isEqualTo(77);
         assertThat(category.getValue().getExternalCategoryId()).isEqualTo(9);
-        verify(loadService).record(eq(LOAD_KEY), eq(FILE), eq(LOAD), eq(4), eq(10), eq("G"), eq(EntryOutcome.ADDED),
+        verify(tracker).record(argThat(at(4, 10)), eq("G"), eq(EntryOutcome.ADDED),
                 isNull());
     }
 
@@ -88,9 +102,9 @@ class BricklinkCatalogEntryConsumerTest {
 
         // The unchanged row is written too: the load renews its last seen time.
         verify(externalCatalogItemDao, org.mockito.Mockito.times(2)).upsert(any());
-        verify(loadService).record(eq(LOAD_KEY), eq(FILE), eq(LOAD), eq(0), eq(2), eq("G"), eq(EntryOutcome.UNCHANGED),
+        verify(tracker).record(argThat(at(0, 2)), eq("G"), eq(EntryOutcome.UNCHANGED),
                 isNull());
-        verify(loadService).record(eq(LOAD_KEY), eq(FILE), eq(LOAD), eq(1), eq(2), eq("G"), eq(EntryOutcome.CHANGED),
+        verify(tracker).record(argThat(at(1, 2)), eq("G"), eq(EntryOutcome.CHANGED),
                 isNull());
     }
 
@@ -103,9 +117,9 @@ class BricklinkCatalogEntryConsumerTest {
         consumer.listen(entry(null, "crane", "Wooden Crane", 1950, 5, 10));
 
         verify(externalCatalogItemDao, never()).upsert(any());
-        verify(loadService).record(eq(LOAD_KEY), eq(FILE), eq(LOAD), eq(3), eq(10), eq("G"), eq(EntryOutcome.REJECTED),
+        verify(tracker).record(argThat(at(3, 10)), eq("G"), eq(EntryOutcome.REJECTED),
                 eq("G crane: IllegalStateException: database is away"));
-        verify(loadService).record(eq(LOAD_KEY), eq(FILE), eq(LOAD), eq(5), eq(10), isNull(), eq(EntryOutcome.REJECTED),
+        verify(tracker).record(argThat(at(5, 10)), isNull(), eq(EntryOutcome.REJECTED),
                 contains("no item type"));
     }
 
@@ -122,8 +136,9 @@ class BricklinkCatalogEntryConsumerTest {
         consumer.listen(old);
 
         verify(externalCatalogItemDao).upsert(any());
-        verifyNoInteractions(loadService);
-        verify(loadService, never()).record(anyString(), anyString(), anyLong(), anyInt(), anyInt(), any(), any(), any());
+        // It is handed to the tracker like any entry; the tracker does not count an entry without a load.
+        verify(tracker).record(same(old), eq("S"), eq(EntryOutcome.ADDED), isNull());
+        assertThat(old.loadStamped()).isFalse();
     }
 
     @Test

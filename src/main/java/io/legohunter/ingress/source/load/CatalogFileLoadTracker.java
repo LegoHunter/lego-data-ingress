@@ -1,5 +1,6 @@
 package io.legohunter.ingress.source.load;
 
+import io.legohunter.ingress.source.load.CatalogFileLoadReport.ItemTypeResult;
 import io.legohunter.ingress.source.load.CatalogFileLoadReport.Outcome;
 import lombok.extern.slf4j.Slf4j;
 
@@ -13,18 +14,20 @@ import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * Keeps the tally of each file of one kind being loaded, entry by entry, and ends it with a report. One tracker
- * per kind of file (BrickLink categories, Rebrickable themes, Rebrickable sets); the BrickLink item catalog has
- * its own, which also tallies by item type.
+ * per kind of file: BrickLink items, BrickLink categories, Rebrickable themes, Rebrickable sets.
  *
  * <ul>
- *   <li>Each entry carries its file, its position and how many entries the file has ({@link LoadStampedEntry}).
- *       The load is finished when every position has been handled.</li>
- *   <li>A kind whose load is recorded has a {@link Recorder}. It runs once, when the last entry is in, and only
- *       then may rows the file did not carry read as no longer listed.</li>
- *   <li>Several files of the kind can be loading at once.</li>
+ *   <li>The entries of a file are stored by several consumers in parallel and in no fixed order, so no message
+ *       can mark the end. Each entry carries its file, its position and how many entries the file has
+ *       ({@link LoadStampedEntry}); the load is finished when every position has been handled.</li>
+ *   <li>A kind whose load is recorded has a {@link Recorder}, and is tallied by item type as well. The recorder
+ *       runs once per item type, when the last entry is in. Only then may a row of the type that the file did
+ *       not carry read as no longer listed; recording earlier would mark rows still waiting to be stored.</li>
+ *   <li>Several files of the kind can be loading at once: BrickLink's sets and books are separate files.</li>
  * </ul>
  *
  * <p>The tally is in memory. A load whose entries stop arriving before all are handled, for example because
@@ -37,21 +40,22 @@ public class CatalogFileLoadTracker {
 
     public enum EntryOutcome { ADDED, CHANGED, UNCHANGED, REJECTED }
 
-    /** Records a finished load as the whole catalog, or says why not. */
+    /** Records a finished load as the whole catalog of one item type, or says why not. */
     public interface Recorder {
         /**
-         * @param loadedAt the load time the rows were stored with
-         * @param entries  entries of the file
+         * @param itemType the item type
+         * @param loadTime the load time the rows were stored with
+         * @param entries  entries of that item type in the file
          * @param rejected how many of them could not be stored
          */
-        Recording record(Instant loadedAt, int entries, int rejected);
+        Recording record(String itemType, Instant loadTime, int entries, int rejected);
     }
 
     /**
      * @param recorded       whether the load was recorded
      * @param reason         why not, or empty
-     * @param knownItems     rows the catalog holds
-     * @param noLongerListed rows the source no longer lists
+     * @param knownItems     rows of the item type the catalog holds
+     * @param noLongerListed how many of them the source no longer lists
      */
     public record Recording(boolean recorded, String reason, int knownItems, int noLongerListed) {
     }
@@ -63,13 +67,14 @@ public class CatalogFileLoadTracker {
     /**
      * @param loading     files being loaded now
      * @param lastReport  the newest report since this instance started, or null
-     * @param lastReports the newest reports, newest first
+     * @param lastReports the newest reports, newest first; each file has its own
      */
     public record Status(List<Loading> loading, CatalogFileLoadReport lastReport, List<CatalogFileLoadReport> lastReports) {
     }
 
     private final String metricSource;
     private final String endpointName;
+    private final String logName;
     private final CatalogLoadMetrics metrics;
     private final Duration idleTimeout;
     private final Clock clock;
@@ -81,17 +86,21 @@ public class CatalogFileLoadTracker {
     /**
      * @param metricSource the {@code source} label of this kind's metrics, for example {@code rebrickable_theme}
      * @param endpointName its name under {@code /internal/catalog-load/}
-     * @param recorder     records a finished load, or null for a kind that is never recorded
+     * @param logName      the start of its log lines, for example {@code catalog.load}
+     * @param recorder     records a finished load per item type, or null for a kind that is never recorded
      */
-    public CatalogFileLoadTracker(String metricSource, String endpointName, CatalogLoadMetrics metrics,
-                                  Duration idleTimeout, Clock clock, Recorder recorder) {
+    public CatalogFileLoadTracker(String metricSource, String endpointName, String logName,
+                                  CatalogLoadMetrics metrics, Duration idleTimeout, Clock clock, Recorder recorder) {
         this.metricSource = metricSource;
         this.endpointName = endpointName;
+        this.logName = logName;
         this.metrics = metrics;
         this.idleTimeout = idleTimeout;
         this.clock = clock;
         this.recorder = recorder;
-        metrics.register(metricSource, entryResults(), List.of());
+        metrics.register(metricSource, recorder == null
+                ? List.of("added", "changed", "unchanged", "rejected")
+                : List.of("added", "changed", "unchanged", "rejected", "no_longer_listed"), List.of());
     }
 
     public String metricSource() {
@@ -100,11 +109,6 @@ public class CatalogFileLoadTracker {
 
     public String endpointName() {
         return endpointName;
-    }
-
-    private List<String> entryResults() {
-        return recorder == null ? List.of("added", "changed", "unchanged", "rejected")
-                : List.of("added", "changed", "unchanged", "rejected", "no_longer_listed");
     }
 
     public synchronized Status status() {
@@ -118,43 +122,37 @@ public class CatalogFileLoadTracker {
      * Counts one entry a consumer has handled, and finishes the load when it was the last one. Never throws: a
      * tally that fails must not stop the entry from being stored.
      *
+     * @param itemType  the entry's item type, for a kind that is recorded; may be null for a rejected entry, and
+     *                  is not used by a kind that is never recorded
      * @param rejection why the entry was not stored; null unless the outcome is REJECTED
      */
-    public void record(LoadStampedEntry entry, EntryOutcome outcome, String rejection) {
+    public void record(LoadStampedEntry entry, String itemType, EntryOutcome outcome, String rejection) {
         if (!entry.loadStamped()) {
             return; // published before loads were tallied: stored, not counted
         }
         try {
-            tally(entry, outcome, rejection);
+            tally(entry, itemType, outcome, rejection);
         } catch (RuntimeException e) {
-            log.error("catalog.load.tally_failed source={} fileKey=\"{}\"", metricSource, entry.getCatalogLoadFileKey(), e);
+            log.error("{}.tally_failed source={} fileKey=\"{}\"", logName, metricSource, entry.getCatalogLoadFileKey(), e);
         }
     }
 
-    private synchronized void tally(LoadStampedEntry entry, EntryOutcome outcome, String rejection) {
+    private synchronized void tally(LoadStampedEntry entry, String itemType, EntryOutcome outcome, String rejection) {
         String loadKey = entry.getCatalogLoadFileKey() + "@" + entry.getCatalogLoadEpochSecond();
         Run run = runs.get(loadKey);
         if (run == null) {
             run = new Run(entry.getCatalogLoadFileKey(), entry.getCatalogLoadEpochSecond(),
                     entry.getCatalogLoadEntries(), clock.instant());
             runs.put(loadKey, run);
-            log.info("catalog.load.started source={} fileKey=\"{}\" entriesInFile={}", metricSource, run.fileKey, run.total);
+            log.info("{}.started source={} fileKey=\"{}\" entriesInFile={}", logName, metricSource, run.fileKey, run.total);
         }
         run.lastEntryAt = clock.instant();
         if (!run.markSeen(entry.getCatalogLoadPosition())) {
             return; // delivered a second time
         }
-        switch (outcome) {
-            case ADDED -> run.added++;
-            case CHANGED -> run.changed++;
-            case UNCHANGED -> run.unchanged++;
-            case REJECTED -> {
-                run.rejected++;
-                if (run.rejectedEntries.size() < CatalogFileLoadReport.MAX_LISTED_REJECTIONS) {
-                    run.rejectedEntries.add(rejection);
-                }
-                log.warn("catalog.load.entry_rejected source={} reason=\"{}\"", metricSource, rejection);
-            }
+        run.add(recorder != null, itemType, outcome, rejection);
+        if (outcome == EntryOutcome.REJECTED) {
+            log.warn("{}.entry_rejected source={} reason=\"{}\"", logName, metricSource, rejection);
         }
         if (run.seen >= run.total) {
             runs.remove(loadKey);
@@ -166,7 +164,7 @@ public class CatalogFileLoadTracker {
     public synchronized void fileRejected(String fileKey, String reason) {
         Instant now = clock.instant();
         publish(new CatalogFileLoadReport(metricSource, Outcome.FILE_REJECTED, reason, fileKey, null, now, now,
-                0, 0, 0, 0, 0, 0, recorder == null ? null : Boolean.FALSE, "", 0, 0, List.of()));
+                0, 0, 0, 0, 0, 0, List.of(), List.of()));
     }
 
     /** Gives up on a load whose entries stopped arriving. */
@@ -178,36 +176,44 @@ public class CatalogFileLoadTracker {
                 .toList();
         for (String loadKey : idle) {
             Run run = runs.remove(loadKey);
-            String message = ("this instance handled %d of the %d entries and no more arrived for %s; "
-                    + "no load was recorded. Put the file again").formatted(run.seen, run.total, idleTimeout);
-            publish(report(run, Outcome.INCOMPLETE, message,
-                    recorder == null ? null : new Recording(false, "the load did not finish", 0, 0)));
+            String message = ("this instance stored %d of the %d entries and no more arrived for %s; "
+                    + "no load was recorded. Upload the file again").formatted(run.seen, run.total, idleTimeout);
+            publish(report(run, Outcome.INCOMPLETE, message, Map.of()));
         }
     }
 
     private void finish(Run run) {
-        Recording recording = null;
-        if (recorder != null) {
+        Map<String, Recording> recordings = new TreeMap<>();
+        for (Map.Entry<String, TypeTally> type : run.types.entrySet()) {
+            String itemType = type.getKey();
+            TypeTally tally = type.getValue();
             try {
-                recording = recorder.record(Instant.ofEpochSecond(run.loadEpochSecond), run.total, run.rejected);
+                recordings.put(itemType, recorder.record(itemType, Instant.ofEpochSecond(run.loadEpochSecond),
+                        tally.entries(), tally.rejected));
             } catch (RuntimeException e) {
-                log.warn("catalog.load.not_recorded source={} fileKey=\"{}\"", metricSource, run.fileKey, e);
-                recording = new Recording(false, "the load could not be recorded: " + reason(e), 0, 0);
+                log.warn("{}.not_recorded source={} itemType={} fileKey=\"{}\"", logName, metricSource, itemType,
+                        run.fileKey, e);
+                recordings.put(itemType, new Recording(false, "the load could not be recorded: " + reason(e), 0, 0));
             }
         }
-        boolean problems = run.rejected > 0 || (recording != null && !recording.recorded());
-        publish(report(run, problems ? Outcome.COMPLETED_WITH_PROBLEMS : Outcome.COMPLETED, "", recording));
+        String message = run.untypedRejected > 0 ? "%d entries have no item type".formatted(run.untypedRejected) : "";
+        boolean problems = run.rejected > 0 || recordings.values().stream().anyMatch(recording -> !recording.recorded());
+        publish(report(run, problems ? Outcome.COMPLETED_WITH_PROBLEMS : Outcome.COMPLETED, message, recordings));
     }
 
-    private CatalogFileLoadReport report(Run run, Outcome outcome, String message, Recording recording) {
+    /** @param recordings what the recorder said per item type; empty for a load that did not finish */
+    private CatalogFileLoadReport report(Run run, Outcome outcome, String message, Map<String, Recording> recordings) {
+        List<ItemTypeResult> itemTypes = new ArrayList<>();
+        run.types.forEach((itemType, tally) -> {
+            Recording recording = recordings.getOrDefault(itemType,
+                    new Recording(false, "the load did not finish", 0, 0));
+            itemTypes.add(new ItemTypeResult(itemType, tally.entries(), tally.added, tally.changed, tally.unchanged,
+                    tally.rejected, recording.recorded(), recording.reason(), recording.knownItems(),
+                    recording.noLongerListed()));
+        });
         return new CatalogFileLoadReport(metricSource, outcome, message, run.fileKey,
                 Instant.ofEpochSecond(run.loadEpochSecond), run.startedAt, clock.instant(), run.total, run.seen,
-                run.added, run.changed, run.unchanged, run.rejected,
-                recording == null ? null : recording.recorded(),
-                recording == null ? "" : recording.reason(),
-                recording == null ? 0 : recording.knownItems(),
-                recording == null ? 0 : recording.noLongerListed(),
-                List.copyOf(run.rejectedEntries));
+                run.added, run.changed, run.unchanged, run.rejected, itemTypes, List.copyOf(run.rejectedEntries));
     }
 
     private void publish(CatalogFileLoadReport report) {
@@ -216,9 +222,9 @@ public class CatalogFileLoadTracker {
             reports.removeLast();
         }
         if (report.outcome() == Outcome.COMPLETED) {
-            log.info("catalog.load.result {}", report);
+            log.info("{}.result {}", logName, report);
         } else {
-            log.warn("catalog.load.result {}", report);
+            log.warn("{}.result {}", logName, report);
         }
         Map<String, Long> entries = new LinkedHashMap<>();
         entries.put("added", (long) report.entriesAdded());
@@ -226,7 +232,8 @@ public class CatalogFileLoadTracker {
         entries.put("unchanged", (long) report.entriesUnchanged());
         entries.put("rejected", (long) report.entriesRejected());
         if (recorder != null) {
-            entries.put("no_longer_listed", (long) report.noLongerListed());
+            entries.put("no_longer_listed",
+                    report.itemTypes().stream().mapToLong(ItemTypeResult::noLongerListed).sum());
         }
         metrics.recordLoad(metricSource, report.outcome().metricValue(), report.outcome().failure(),
                 report.finishedAt(), entries, Map.of());
@@ -239,19 +246,32 @@ public class CatalogFileLoadTracker {
         return text.length() <= 300 ? text : text.substring(0, 300) + "...";
     }
 
+    private static class TypeTally {
+        int added;
+        int changed;
+        int unchanged;
+        int rejected;
+
+        int entries() {
+            return added + changed + unchanged + rejected;
+        }
+    }
+
     private static class Run {
         final String fileKey;
         final long loadEpochSecond;
         final int total;
         final Instant startedAt;
         Instant lastEntryAt;
-        /** One bit per position of the file that has been handled. */
+        /** One bit per position of the file that has been handled: small even for the largest catalog file. */
         private final BitSet positions = new BitSet();
         int seen;
+        final Map<String, TypeTally> types = new TreeMap<>();
         int added;
         int changed;
         int unchanged;
         int rejected;
+        int untypedRejected;
         final List<String> rejectedEntries = new ArrayList<>();
 
         Run(String fileKey, long loadEpochSecond, int total, Instant startedAt) {
@@ -270,6 +290,36 @@ public class CatalogFileLoadTracker {
             positions.set(position);
             seen++;
             return true;
+        }
+
+        /** @param byItemType whether this kind of load is tallied by item type as well */
+        void add(boolean byItemType, String itemType, EntryOutcome outcome, String rejection) {
+            boolean typed = byItemType && itemType != null && !itemType.isBlank();
+            TypeTally tally = typed ? types.computeIfAbsent(itemType, ignored -> new TypeTally()) : new TypeTally();
+            if (byItemType && !typed && outcome == EntryOutcome.REJECTED) {
+                untypedRejected++;
+            }
+            switch (outcome) {
+                case ADDED -> {
+                    added++;
+                    tally.added++;
+                }
+                case CHANGED -> {
+                    changed++;
+                    tally.changed++;
+                }
+                case UNCHANGED -> {
+                    unchanged++;
+                    tally.unchanged++;
+                }
+                case REJECTED -> {
+                    rejected++;
+                    tally.rejected++;
+                    if (rejectedEntries.size() < CatalogFileLoadReport.MAX_LISTED_REJECTIONS) {
+                        rejectedEntries.add(rejection);
+                    }
+                }
+            }
         }
     }
 }

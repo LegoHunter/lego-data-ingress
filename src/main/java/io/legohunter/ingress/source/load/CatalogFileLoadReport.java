@@ -4,26 +4,33 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * How the load of one catalog file went.
+ * How the load of one catalog file went. Every entry of the file is in one of the entry counts, and a rejected
+ * entry is listed with its reason.
  *
- * @param source            which load: the {@code source} label of its metrics
- * @param message           what went wrong, or empty
- * @param loadedAt          the load time its rows were stored with; null when the file was rejected
- * @param entriesInFile     entries the file has
- * @param entriesSeen       entries handled, stored or rejected
- * @param recorded          whether the load was recorded as the whole catalog, so that rows the file did not
- *                          carry read as no longer listed; null for a load that is never recorded (categories)
- * @param notRecordedReason why not, or empty
- * @param knownItems        rows the catalog holds after the load; 0 when not counted
- * @param noLongerListed    rows of the catalog the source no longer lists; 0 when not counted
- * @param rejectedEntries   the rejected entries with their reasons, the first {@link #MAX_LISTED_REJECTIONS}
+ * @param source           which load: the {@code source} label of its metrics
+ * @param outcome          see {@link Outcome}
+ * @param message          why the file was rejected or the report is incomplete; empty otherwise
+ * @param fileKey          key of the catalog file in the uploads bucket
+ * @param loadTime         the time that identifies the load: every row it stored carries it as last seen, where
+ *                         rows are stamped; null when the file was rejected
+ * @param entriesInFile    entries the file lists
+ * @param entriesSeen      entries this instance handled; fewer than {@code entriesInFile} when the load did not
+ *                         finish here
+ * @param entriesAdded     entries the database did not hold
+ * @param entriesChanged   stored entries that changed
+ * @param entriesUnchanged stored entries that were the same
+ * @param entriesRejected  entries not stored
+ * @param itemTypes        for a load that is recorded (BrickLink items, Rebrickable sets): the same counts for
+ *                         each item type the file carried, and whether its load was recorded. Empty for
+ *                         categories and themes, which are never recorded
+ * @param rejectedEntries  rejected entries with their reasons; at most {@link #MAX_LISTED_REJECTIONS} are listed
  */
 public record CatalogFileLoadReport(
         String source,
         Outcome outcome,
         String message,
         String fileKey,
-        Instant loadedAt,
+        Instant loadTime,
         Instant startedAt,
         Instant finishedAt,
         int entriesInFile,
@@ -32,22 +39,43 @@ public record CatalogFileLoadReport(
         int entriesChanged,
         int entriesUnchanged,
         int entriesRejected,
-        Boolean recorded,
-        String notRecordedReason,
-        int knownItems,
-        int noLongerListed,
+        List<ItemTypeResult> itemTypes,
         List<String> rejectedEntries
 ) {
+    /** A load that rejects more entries than this lists the first ones and counts the rest. */
     public static final int MAX_LISTED_REJECTIONS = 200;
 
+    /**
+     * One item type of the file.
+     *
+     * @param loadRecorded      whether the load was recorded for this item type. Only then are rows of the type
+     *                          that the file did not carry no longer listed
+     * @param notRecordedReason why not; empty when it was recorded
+     * @param knownItems        catalog items of this type in the database after the load, listed or not
+     * @param noLongerListed    how many of them the newest recorded load of the type did not carry
+     */
+    public record ItemTypeResult(
+            String itemType,
+            int entries,
+            int added,
+            int changed,
+            int unchanged,
+            int rejected,
+            boolean loadRecorded,
+            String notRecordedReason,
+            int knownItems,
+            int noLongerListed
+    ) {
+    }
+
     public enum Outcome {
-        /** Every entry was stored and, where the load is recorded, it was. */
+        /** Every entry of the file was stored and, where the load is recorded, it was for every item type. */
         COMPLETED("completed", false),
-        /** The file was loaded, but an entry was rejected or the load was not recorded. */
+        /** The file was loaded, and something is reported for a person to look at. */
         COMPLETED_WITH_PROBLEMS("completed_with_problems", false),
-        /** Entries stopped arriving before all were stored. Nothing was recorded. */
+        /** This instance did not handle every entry of the file. No load was recorded. */
         INCOMPLETE("incomplete", true),
-        /** The file could not be read or lists no entry. Nothing was loaded. */
+        /** The file could not be read, or it lists no entry. Nothing was loaded. */
         FILE_REJECTED("file_rejected", true);
 
         private final String metricValue;

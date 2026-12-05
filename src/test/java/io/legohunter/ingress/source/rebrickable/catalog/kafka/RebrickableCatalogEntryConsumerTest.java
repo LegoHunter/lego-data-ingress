@@ -131,6 +131,7 @@ class RebrickableCatalogEntryConsumerTest {
         CatalogFileLoadReport report = loads.rebrickableSets().status().lastReport();
         assertThat(report.outcome()).isEqualTo(CatalogFileLoadReport.Outcome.COMPLETED);
         assertThat(report.entriesAdded()).isEqualTo(1);
+        assertThat(report.itemTypes().get(0).loadRecorded()).isTrue();
     }
 
     @Test

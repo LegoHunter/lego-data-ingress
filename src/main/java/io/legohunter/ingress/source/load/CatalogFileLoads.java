@@ -15,24 +15,28 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * The trackers of the catalog file loads that report alike: BrickLink's categories, and Rebrickable's themes
- * and sets. (The BrickLink item catalog and the wooden toys catalog have their own.)
+ * The trackers of the catalog file loads: BrickLink's items and categories, and Rebrickable's themes and sets.
+ * (The wooden toys catalog has its own load.)
  *
- * <p>Only the Rebrickable sets load is recorded: Rebrickable removes and renumbers sets, and its file only says
- * what exists now. Every set of one file is stamped with the load time, and the finished load is recorded, so
- * a set the file did not carry reads as no longer listed. Categories and themes are not recorded: nothing
- * reads a category as no longer listed.
+ * <p>The two item loads are recorded: BrickLink and Rebrickable remove and renumber items, and their files only
+ * say what exists now. Every item of one file is stamped with the load time, and the finished load is recorded
+ * per item type, so an item the file did not carry reads as no longer listed. Categories and themes are not
+ * recorded: nothing reads a category as no longer listed.
  */
 @Component
 public class CatalogFileLoads {
     /**
-     * A sets file is taken as the whole catalog only when it carries at least this share of the sets already
-     * known, as for BrickLink.
+     * A file is taken as the whole catalog of an item type only when it carries at least this share of the
+     * rows the catalog already has of that type. BrickLink's download can be narrowed to one category, and
+     * such a file must not mark the rest of the item type.
      */
     static final double WHOLE_CATALOG_SHARE = 0.5;
-    static final String SET = "S";
+    /** The item type of every Rebrickable set. */
+    public static final String SET = "S";
+    private static final int BRICKLINK = ExternalService.Service.BRICKLINK.getExternalServiceId();
     private static final int REBRICKABLE = ExternalService.Service.REBRICKABLE.getExternalServiceId();
 
+    private final CatalogFileLoadTracker bricklinkItems;
     private final CatalogFileLoadTracker bricklinkCategories;
     private final CatalogFileLoadTracker rebrickableThemes;
     private final CatalogFileLoadTracker rebrickableSets;
@@ -41,12 +45,20 @@ public class CatalogFileLoads {
     public CatalogFileLoads(CatalogLoadMetrics metrics, ExternalCatalogItemDao externalCatalogItemDao,
                             @Value("${lego.catalog-load.idle-timeout:15m}") Duration idleTimeout, Clock clock) {
         this.externalCatalogItemDao = externalCatalogItemDao;
+        this.bricklinkItems = new CatalogFileLoadTracker("bricklink", "bricklink", "bricklink.catalog.load",
+                metrics, idleTimeout, clock,
+                (itemType, loadTime, entries, rejected) -> recordItemLoad(BRICKLINK, itemType, loadTime, entries, rejected));
         this.bricklinkCategories = new CatalogFileLoadTracker("bricklink_category", "bricklink-categories",
-                metrics, idleTimeout, clock, null);
+                "catalog.load", metrics, idleTimeout, clock, null);
         this.rebrickableThemes = new CatalogFileLoadTracker("rebrickable_theme", "rebrickable-themes",
-                metrics, idleTimeout, clock, null);
+                "catalog.load", metrics, idleTimeout, clock, null);
         this.rebrickableSets = new CatalogFileLoadTracker("rebrickable_set", "rebrickable-sets",
-                metrics, idleTimeout, clock, this::recordRebrickableSets);
+                "catalog.load", metrics, idleTimeout, clock,
+                (itemType, loadTime, entries, rejected) -> recordItemLoad(REBRICKABLE, itemType, loadTime, entries, rejected));
+    }
+
+    public CatalogFileLoadTracker bricklinkItems() {
+        return bricklinkItems;
     }
 
     public CatalogFileLoadTracker bricklinkCategories() {
@@ -62,7 +74,7 @@ public class CatalogFileLoads {
     }
 
     public List<CatalogFileLoadTracker> all() {
-        return List.of(bricklinkCategories, rebrickableThemes, rebrickableSets);
+        return List.of(bricklinkItems, bricklinkCategories, rebrickableThemes, rebrickableSets);
     }
 
     public Optional<CatalogFileLoadTracker> byEndpointName(String name) {
@@ -79,19 +91,20 @@ public class CatalogFileLoads {
         all().forEach(CatalogFileLoadTracker::expireIdle);
     }
 
-    private Recording recordRebrickableSets(Instant loadedAt, int entries, int rejected) {
-        int known = externalCatalogItemDao.countByExternalServiceIdAndItemTypeCode(REBRICKABLE, SET);
+    /** Records a finished load as the whole catalog of one item type of a service, or says why not. */
+    private Recording recordItemLoad(int externalServiceId, String itemType, Instant loadTime, int entries, int rejected) {
+        int known = externalCatalogItemDao.countByExternalServiceIdAndItemTypeCode(externalServiceId, itemType);
         String reason = "";
         if (rejected > 0) {
-            // A set that could not be stored would wrongly read as no longer listed.
+            // An item that could not be stored was not stamped, and would wrongly read as no longer listed.
             reason = "%d of its entries could not be stored".formatted(rejected);
         } else if (entries < known * WHOLE_CATALOG_SHARE) {
-            reason = ("the file carries %d of the %d known sets, less than half, so it is not taken as the whole "
-                    + "catalog").formatted(entries, known);
+            reason = ("the file carries %d of the %d known items, less than half, so it is not taken as the whole "
+                    + "catalog of this item type").formatted(entries, known);
         } else {
-            externalCatalogItemDao.recordCatalogLoad(REBRICKABLE, SET, loadedAt.atZone(ZoneOffset.UTC));
+            externalCatalogItemDao.recordCatalogLoad(externalServiceId, itemType, loadTime.atZone(ZoneOffset.UTC));
         }
         return new Recording(reason.isEmpty(), reason, known,
-                externalCatalogItemDao.countNoLongerListed(REBRICKABLE, SET));
+                externalCatalogItemDao.countNoLongerListed(externalServiceId, itemType));
     }
 }
