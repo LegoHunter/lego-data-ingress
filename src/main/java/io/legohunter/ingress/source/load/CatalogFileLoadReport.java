@@ -1,27 +1,32 @@
-package io.legohunter.ingress.source.bricklink.catalog.load;
+package io.legohunter.ingress.source.load;
 
 import java.time.Instant;
 import java.util.List;
 
 /**
- * How the load of one BrickLink catalog file went. Every entry of the file is in one of the entry counts, and
- * a rejected entry is listed with its reason.
+ * How the load of one catalog file went. Every entry of the file is in one of the entry counts, and a rejected
+ * entry is listed with its reason.
  *
+ * @param source           which load: the {@code source} label of its metrics
  * @param outcome          see {@link Outcome}
  * @param message          why the file was rejected or the report is incomplete; empty otherwise
  * @param fileKey          key of the catalog file in the uploads bucket
- * @param loadTime         the time that identifies the load: every row it stored carries it as last seen
+ * @param loadTime         the time that identifies the load: every row it stored carries it as last seen, where
+ *                         rows are stamped; null when the file was rejected
  * @param entriesInFile    entries the file lists
  * @param entriesSeen      entries this instance handled; fewer than {@code entriesInFile} when the load did not
  *                         finish here
  * @param entriesAdded     entries the database did not hold
- * @param entriesChanged   stored entries whose name, year or address changed
- * @param entriesUnchanged stored entries that only had their last seen time renewed
+ * @param entriesChanged   stored entries that changed
+ * @param entriesUnchanged stored entries that were the same
  * @param entriesRejected  entries not stored
- * @param itemTypes        the same counts for each item type the file carried, and whether its load was recorded
+ * @param itemTypes        for a load that is recorded (BrickLink items, Rebrickable sets): the same counts for
+ *                         each item type the file carried, and whether its load was recorded. Empty for
+ *                         categories and themes, which are never recorded
  * @param rejectedEntries  rejected entries with their reasons; at most {@link #MAX_LISTED_REJECTIONS} are listed
  */
-public record BricklinkCatalogLoadReport(
+public record CatalogFileLoadReport(
+        String source,
         Outcome outcome,
         String message,
         String fileKey,
@@ -64,7 +69,7 @@ public record BricklinkCatalogLoadReport(
     }
 
     public enum Outcome {
-        /** Every entry of the file was stored and the load was recorded for every item type. */
+        /** Every entry of the file was stored and, where the load is recorded, it was for every item type. */
         COMPLETED("completed", false),
         /** The file was loaded, and something is reported for a person to look at. */
         COMPLETED_WITH_PROBLEMS("completed_with_problems", false),

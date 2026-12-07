@@ -846,8 +846,8 @@ curl "$INGRESS/internal/catalog-capture/rebrickable"
 ```
 
 The result lists each file with its size, its rows, the rows the database held, and the key it was put at. It
-is also logged as `catalog_capture.result source=rebrickable_catalog`. The load itself reports as before:
-`Processed <n> Rebrickable category entries.` and `Processed <n> Rebrickable catalog entries.`
+is also logged as `catalog_capture.result source=rebrickable_catalog`. Each of the two loads then ends with its
+own report: see "Catalog file loads" below.
 
 **Metrics** (label `source="rebrickable_catalog"`): the same as the wooden toys capture, without the attention
 gauge. `catalog_capture_entries_current` is the rows of both files together. The alert `CatalogCaptureFailed`
@@ -907,8 +907,8 @@ curl -X POST "$INGRESS/internal/catalog-capture/bricklink?apply=true"
 curl "$INGRESS/internal/catalog-capture/bricklink"
 ```
 
-The result is also logged as `catalog_capture.result source=bricklink_catalog`. The load reports as described
-below.
+The result is also logged as `catalog_capture.result source=bricklink_catalog`. The loads then report: the
+item files as described in "BrickLink catalog reload", the categories file as in "Catalog file loads".
 
 **Metrics** (label `source="bricklink_catalog"`): the same as the Rebrickable capture. The alert
 `CatalogCaptureFailed` covers this source.
@@ -930,7 +930,7 @@ type (`external_catalog_load`, deployer changeset `2.15.0`). A row of that item 
 then on *no longer listed*: BrickLink renumbered or removed it. Such a row stays, and `noLongerListed` is `true`
 on it wherever the catalog item is returned. lego-data-service refuses it for a new link and for a new lot.
 
-- The load is recorded only when every row of the file is stored (`BricklinkCatalogLoadService`). Each row
+- The load is recorded only when every row of the file is stored (`CatalogFileLoadTracker`). Each row
   message carries its file, its position and the number of rows in the file; rows are stored by several
   consumers in no fixed order, and the load is finished when every position is in. While a file is loading,
   no row reads as no longer listed because of it.
@@ -944,7 +944,8 @@ on it wherever the catalog item is returned. lego-data-service refuses it for a 
 - Rows loaded before changeset `2.15.0` carry no stamp. They count as listed until the first load of their item
   type after it; that load tells which of them are gone.
 
-**The load report.** Every file ends with one report, the same mechanism as the wooden toys catalog load.
+**The load report.** Every file ends with one report. The four loads of BrickLink and Rebrickable files share
+one mechanism; "Catalog file loads" below describes the other three.
 
 ```bash
 # Files being loaded now, and the reports of the last loads (kept in memory; lost when the pod restarts)
@@ -966,7 +967,7 @@ curl "$INGRESS/internal/catalog-load/bricklink"
 | `INCOMPLETE` | Rows stopped arriving before all were stored, for example because the pod restarted. Nothing was recorded. Upload the file again |
 | `FILE_REJECTED` | The file could not be read or lists no row. Nothing was loaded |
 
-- A load is given up as `INCOMPLETE` when no row of it arrived for `lego.catalog-load.bricklink.idle-timeout`
+- A load is given up as `INCOMPLETE` when no row of it arrived for `lego.catalog-load.idle-timeout`
   (15 minutes).
 - **Metrics** (label `source="bricklink"`): `catalog_load_job_total{outcome}`, `catalog_load_last_run_failed`
   (1 after `INCOMPLETE` or `FILE_REJECTED`), `catalog_load_last_success_timestamp_seconds`, and
@@ -1019,6 +1020,76 @@ SELECT COUNT(*) FROM external_category WHERE external_service_id = 2;
     other, type and name included. A reload after the changeset restores the overwritten rows.
   - Intake and photos must name the item type for such a number (`itemTypeCode`, the `type` keyword).
 - The files carry names with HTML entities (`&#39;`) and Danish letters; both arrive correctly.
+
+## Catalog file loads: BrickLink categories, Rebrickable themes and sets
+
+These three loads report as the BrickLink item catalog does ("BrickLink catalog reload"): the four share one
+tracker class (`CatalogFileLoadTracker`, one instance per load in `CatalogFileLoads`; HOMELAB-174). The wooden
+toys catalog has its own load. A load starts when a file arrives in the uploads bucket, whether the capture put
+it or a person did.
+
+| Load | Key prefix | Endpoint | Metric `source` |
+| --- | --- | --- | --- |
+| BrickLink categories | `bricklink/category/` | `/internal/catalog-load/bricklink-categories` | `bricklink_category` |
+| Rebrickable themes | `rebrickable/category/` | `/internal/catalog-load/rebrickable-themes` | `rebrickable_theme` |
+| Rebrickable sets | `rebrickable/catalog/` | `/internal/catalog-load/rebrickable-sets` | `rebrickable_set` |
+
+**What a load does.** The file is read to its end, then split into one message per row. Each row is inserted or
+updated by its key. Each message carries its file, its position and the number of rows in the file; rows are
+stored by several consumers in no fixed order, and the load is finished when every position is in. A load
+never removes a row.
+
+```bash
+# Files being loaded now, and the reports of the last ten loads (kept in memory; lost when the pod restarts)
+curl "$INGRESS/internal/catalog-load/rebrickable-sets"
+```
+
+- A report has the outcome, the file, the load time and the counts: in the file, seen, added, changed,
+  unchanged, rejected. Rejected rows are listed with their reasons, the first 200 of them.
+- It is also logged as `catalog.load.result` (the report names its `source`), at INFO when the outcome is
+  `COMPLETED` and at WARN otherwise. That is the copy that survives a restart.
+- For Rebrickable sets, `itemTypes` holds one entry, item type `S`, with the same fields as for a BrickLink
+  item type: whether the load was recorded (`loadRecorded`, `notRecordedReason`), `knownItems` and
+  `noLongerListed`. For categories and themes it is empty.
+
+| Outcome | Meaning |
+| --- | --- |
+| `COMPLETED` | Every row was stored and, for Rebrickable sets, the load was recorded |
+| `COMPLETED_WITH_PROBLEMS` | The file was loaded, but a row was rejected or the sets load was not recorded. The report says which |
+| `INCOMPLETE` | Rows stopped arriving before all were stored, for example because the pod restarted. Nothing was recorded. Put the file again |
+| `FILE_REJECTED` | The file could not be read or lists no row. Nothing was loaded |
+
+- A load is given up as `INCOMPLETE` when no row of it arrived for `lego.catalog-load.idle-timeout` (15 minutes).
+- A file that cannot be read used to be a log line only (`Failed to deserialize S3 event`, which named the wrong
+  cause). It is now a `FILE_REJECTED` report and raises `catalog_load_last_run_failed`.
+- A row without its key (a category without an id, a set without a number) is rejected. Before, a category
+  without an id was stored under the key `null`.
+
+**Sets Rebrickable no longer lists.** The Rebrickable sets load works like the BrickLink item load:
+
+- Every set of one file is stamped with the start of that load (`external_catalog_item.last_seen_at`). When the
+  last row is stored, the load is recorded (`external_catalog_load`, service Rebrickable, item type `S`). A
+  Rebrickable set without the stamp is from then on *no longer listed*, and `noLongerListed` is `true` on it.
+- The load is not recorded when a set could not be stored, or when the file carries less than half of the sets
+  already known. The report says so.
+- What it changes for a person: lego-data-service refuses a no-longer-listed set as the catalog item of a new
+  inventory item and as the replacement of a catalog link. Links that already point at it stay. The readiness
+  blocker `BRICKLINK_ITEM_NO_LONGER_LISTED` looks only at a listing's BrickLink link, so a Rebrickable set does
+  not raise it.
+- Sets loaded before this carry no stamp. They count as listed until the first recorded load; that load tells
+  which of them are gone.
+- Categories and themes are not recorded: nothing reads a category as no longer listed.
+
+**Metrics.** Per `source`: `catalog_load_job_total{outcome}`, `catalog_load_last_run_failed` (1 after
+`INCOMPLETE` or `FILE_REJECTED`), `catalog_load_last_success_timestamp_seconds`, and
+`catalog_load_entries_current{result}` for `added`, `changed`, `unchanged`, `rejected` and, for Rebrickable
+sets, `no_longer_listed`. The alert `CatalogLoadFailed` reads the failed gauge and the rejected count.
+
+**When was a catalog last loaded whole?** `catalog_last_loaded_timestamp_seconds{catalog,item_type}` holds the
+time of the last recorded load of BrickLink sets, gear and books and of Rebrickable sets, read from
+`external_catalog_load` every five minutes; 0 when there never was one. Unlike the other load metrics it does
+not start again with the pod. The alert `CatalogOverdue` fires when it is too old, whatever the cause: a job
+switched off, runs put off for weeks, a load that never finished.
 
 ## Operating
 

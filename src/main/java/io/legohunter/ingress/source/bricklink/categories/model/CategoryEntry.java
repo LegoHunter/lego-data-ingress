@@ -1,5 +1,6 @@
 package io.legohunter.ingress.source.bricklink.categories.model;
 
+import io.legohunter.ingress.source.load.LoadStampedEntry;
 import com.fasterxml.jackson.dataformat.xml.annotation.JacksonXmlProperty;
 import lombok.Getter;
 import lombok.Setter;
@@ -10,7 +11,7 @@ import lombok.extern.slf4j.Slf4j;
 @Getter
 @ToString
 @Slf4j
-public class CategoryEntry {
+public class CategoryEntry extends LoadStampedEntry {
     @JacksonXmlProperty(localName = "CATEGORY")
     private Integer category;
 

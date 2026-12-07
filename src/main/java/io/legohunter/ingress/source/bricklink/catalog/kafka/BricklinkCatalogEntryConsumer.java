@@ -6,8 +6,9 @@ import io.legohunter.data.dao.ExternalCategoryDao;
 import io.legohunter.data.dto.ExternalCatalogItem;
 import io.legohunter.data.dto.ExternalCatalogItemCategory;
 import io.legohunter.data.dto.ExternalService;
-import io.legohunter.ingress.source.bricklink.catalog.load.BricklinkCatalogLoadService;
-import io.legohunter.ingress.source.bricklink.catalog.load.BricklinkCatalogLoadService.EntryOutcome;
+import io.legohunter.ingress.source.load.CatalogFileLoadTracker;
+import io.legohunter.ingress.source.load.CatalogFileLoadTracker.EntryOutcome;
+import io.legohunter.ingress.source.load.CatalogFileLoads;
 import io.legohunter.ingress.source.bricklink.catalog.model.CatalogEntry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -21,7 +22,7 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * Stores one entry of a BrickLink catalog file and tells {@link BricklinkCatalogLoadService} how it went.
+ * Stores one entry of a BrickLink catalog file and tells the load tracker how it went.
  *
  * <p>An entry that cannot be stored is not dropped silently: it is counted as rejected, with its reason, and
  * the load of its item type is then not recorded. This never throws, so one bad entry does not stop the rest.
@@ -35,7 +36,7 @@ public class BricklinkCatalogEntryConsumer {
     private final ExternalCatalogItemDao externalCatalogItemDao;
     private final ExternalCategoryDao externalCategoryDao;
     private final ExternalCatalogItemCategoryDao externalCatalogItemCategoryDao;
-    private final BricklinkCatalogLoadService loadService;
+    private final CatalogFileLoads loads;
 
     @KafkaListener(
             topics = "${kafka.topic-configuration.bricklink-catalog-entry.topic}",
@@ -54,19 +55,10 @@ public class BricklinkCatalogEntryConsumer {
         } catch (Exception e) {
             log.error("Failed to process Bricklink entry {},  message: {}", entry, e.getMessage(), e);
             outcome = EntryOutcome.REJECTED;
-            rejection = "%s: %s".formatted(label(entry), BricklinkCatalogLoadService.reason(e));
+            rejection = "%s: %s".formatted(label(entry), CatalogFileLoadTracker.reason(e));
         }
-        if (entry.getCatalogLoadFileKey() == null || entry.getCatalogLoadPosition() == null
-                || entry.getCatalogLoadEntries() == null || entry.getCatalogLoadEpochSecond() == null) {
-            return; // published before loads were tallied: stored, not counted
-        }
-        try {
-            loadService.record(entry.getCatalogLoadFileKey() + "@" + entry.getCatalogLoadEpochSecond(),
-                    entry.getCatalogLoadFileKey(), entry.getCatalogLoadEpochSecond(), entry.getCatalogLoadPosition(),
-                    entry.getCatalogLoadEntries(), entry.getItemType(), outcome, rejection);
-        } catch (RuntimeException e) {
-            log.error("bricklink.catalog.load.tally_failed entry={}", label(entry), e);
-        }
+        // An entry published before loads were tallied carries no load: the tracker stores it uncounted.
+        loads.bricklinkItems().record(entry, entry.getItemType(), outcome, rejection);
     }
 
     private EntryOutcome store(CatalogEntry entry) {
