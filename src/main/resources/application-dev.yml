@@ -260,10 +260,6 @@ kafka:
           spring-json-value-default-type: io.legohunter.ingress.common.kafka.event.ObjectUploadedEvent
       producer:
         retries: 3
-    photo-upload-entry:
-      topic: dev-photo-upload-entry
-      consumer:
-        group-id: dev-photo-upload-entry-group
     bricklink-catalog-entry:
       topic: dev-bricklink-catalog-entry
       consumer:
