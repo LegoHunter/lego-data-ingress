@@ -450,7 +450,8 @@ gen-1 manifest rebuild workflows.
 
 Use this when Flickr already has the album/photos but local DB links are stale,
 missing, or inconsistent. The repair plan tries to identify remote albums/photos
-by current DB ids first and then by safer fallbacks such as title matching.
+by current DB ids first, then by title, then by the content of the photo
+(see How Photos Are Paired below).
 
 This endpoint is read-only.
 
@@ -482,6 +483,50 @@ GET /internal/image-hosting/item-inventories/335/repair-plan
 
 Actions that depend on ambiguous title matches or incomplete remote data may be
 `REQUIRES_REVIEW` or `BLOCKED`.
+
+#### How Photos Are Paired
+
+An item photo is paired with a photo of the Flickr album by the first key that
+identifies it:
+
+1. **Stored photo id**: the DB already holds the Flickr photo id.
+2. **Title**: the Flickr title equals the title the new system gives the photo
+   (its caption, or its file name).
+3. **Content**, for the photos the first two keys leave over. This is what
+   recognises an album made by the legacy system, whose photos are titled
+   `Title [DSC_6956.JPG]` and described `Description [DSC_6956.JPG]`:
+   1. `fileContent`: the checksum of the Flickr original equals the stored
+      file's checksum.
+   2. `fileName`: the file name inside the legacy brackets equals the stored
+      file name, ignoring case and the extension.
+   3. `captureTime`: the camera time (EXIF DateTimeOriginal) inside the Flickr
+      original equals the camera time inside the stored file. This is the key
+      that survives a re-export of the same picture from Lightroom.
+
+A content key pairs two photos only when its value belongs to exactly one Flickr
+photo and exactly one item photo. Nothing is paired by position.
+
+Content pairing downloads the original of each left-over Flickr photo once, and
+reads the stored file of each left-over item photo only when the capture time is
+needed. An album whose photos all pair by id or title costs no download.
+
+A `REPAIR_PHOTO_ID` action found by a content key carries two more attributes:
+
+| Attribute | Meaning |
+| --- | --- |
+| `matchedBy` | `fileContent`, `fileName` or `captureTime`. |
+| `remoteMd5` | Checksum of the file Flickr holds. Absent when the original could not be downloaded. |
+
+Applying such an action records what Flickr holds, not the item photo: the
+checksum of the Flickr file, and no metadata hash. The next sync therefore
+replaces the file on Flickr when it is not the stored one (the photo keeps its
+id and its place in the album) and rewrites the title and description to the new
+form.
+
+A Flickr photo no key identifies is left untouched. The membership action is
+then `BLOCKED`, and its `unmatchedRemotePhotos` attribute lists each such photo
+with its title and the reason, for example
+`49062965742 [Title [DSC_3581.JPG]]: No single item photo has the same file content, file name or capture time`.
 
 ## Apply DB Repair Plan
 
