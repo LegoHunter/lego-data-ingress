@@ -11,7 +11,10 @@ on:
   push:
     branches:
       - 'feature/**'
-      # PROD: the push of the develop -> main merge commit. The `prod` Environment only accepts
+      # Release candidate (HOMELAB-180): tests and the release gate against release versions of the
+      # libraries, the image, the DEV deploy.
+      - 'release/**'
+      # PROD: the push of the release -> main merge commit. The `prod` Environment only accepts
       # refs/heads/main, which a pull_request run never has (HOMELAB-29).
       - main
   pull_request:
