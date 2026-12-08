@@ -20,7 +20,7 @@
         <springdoc-openapi.version>2.8.17</springdoc-openapi.version>
         <bricklink-rest.version>2.0.0-SNAPSHOT</bricklink-rest.version>
         <bricklink-ajax.version>2.0.0-SNAPSHOT</bricklink-ajax.version>
-        <shipstation-rest.version>1.0.0-SNAPSHOT</shipstation-rest.version>
+        <shipstation-rest.version>1.0.1-SNAPSHOT</shipstation-rest.version>
         <github.organization>LegoHunter</github.organization>
         <github.repo.url>https://github.com/${github.organization}/lego-data-ingress.git</github.repo.url>
     </properties>
