@@ -30,6 +30,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -42,11 +43,14 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import static io.legohunter.egress.imagehosting.repair.ImageHostingDbRepairAttributes.MATCHED_BY;
 import static io.legohunter.egress.imagehosting.repair.ImageHostingDbRepairAttributes.REMOTE_ADOPTION_AMBIGUOUS;
 import static io.legohunter.egress.imagehosting.repair.ImageHostingDbRepairAttributes.REMOTE_ADOPTION_BLOCKED;
 import static io.legohunter.egress.imagehosting.repair.ImageHostingDbRepairAttributes.REMOTE_ADOPTION_FAILED;
 import static io.legohunter.egress.imagehosting.repair.ImageHostingDbRepairAttributes.REMOTE_ADOPTION_NOT_FOUND;
 import static io.legohunter.egress.imagehosting.repair.ImageHostingDbRepairAttributes.REMOTE_ADOPTION_STATUS;
+import static io.legohunter.egress.imagehosting.repair.ImageHostingDbRepairAttributes.REMOTE_MD5;
+import static io.legohunter.egress.imagehosting.repair.ImageHostingDbRepairAttributes.UNMATCHED_REMOTE_PHOTOS;
 
 @Service
 @RequiredArgsConstructor
@@ -58,6 +62,7 @@ public class DefaultImageHostingDbRepairPlanService implements ImageHostingDbRep
     private final ImageHostingRetryTemplate retryTemplate;
     private final ImageHostingPublishingPolicy publishingPolicy;
     private final ImageHostingSyncMetricsService metricsService;
+    private final HostedPhotoContentMatcher contentMatcher;
 
     @Override
     public SyncPlan plan(ImageHostingDbRepairPlanRequest request) {
@@ -127,9 +132,8 @@ public class DefaultImageHostingDbRepairPlanService implements ImageHostingDbRep
 
         HostedAlbum remoteAlbum = remote.album().orElseThrow();
         planAlbumRepair(desiredAlbum, remoteAlbum, actions);
-        Map<String, DesiredImageHostingPhoto> mappedPhotosByRemoteId =
-                planPhotoRepairs(desiredState, remoteAlbum, remote.photos(), actions);
-        planMembershipRepair(desiredState, remoteAlbum, remote.photos(), mappedPhotosByRemoteId, actions);
+        PhotoRepairOutcome photoRepairs = planPhotoRepairs(desiredState, remoteAlbum, remote.photos(), actions);
+        planMembershipRepair(desiredState, remoteAlbum, remote.photos(), photoRepairs, actions);
         return buildPlan(desiredState, actions);
     }
 
@@ -161,7 +165,12 @@ public class DefaultImageHostingDbRepairPlanService implements ImageHostingDbRep
         );
     }
 
-    private Map<String, DesiredImageHostingPhoto> planPhotoRepairs(
+    /**
+     * Pairs the item's photos with the album's photos. The stored photo id decides first, then an exact title,
+     * which is how the new system names a photo. Photos neither key pairs go to the content matcher, which
+     * recognises the photos of an album made by the legacy system.
+     */
+    private PhotoRepairOutcome planPhotoRepairs(
             ImageHostingDesiredStateSnapshot desiredState,
             HostedAlbum remoteAlbum,
             List<HostedPhoto> remotePhotos,
@@ -175,10 +184,21 @@ public class DefaultImageHostingDbRepairPlanService implements ImageHostingDbRep
                 .filter(this::hasText)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
 
+        // One decision per item photo, added to the plan in the item's photo order once every key has been tried.
+        Map<DesiredImageHostingPhoto, PhotoDecision> decisions = new IdentityHashMap<>();
+        Map<DesiredImageHostingPhoto, PhotoDecision> ambiguousTitleDecisions = new IdentityHashMap<>();
+        List<DesiredImageHostingPhoto> unpairedPhotos = new ArrayList<>();
+
         for (DesiredImageHostingPhoto desiredPhoto : desiredState.getPhotos()) {
             String currentPhotoId = desiredPhoto.getExternalServiceImageId();
             if (hasText(currentPhotoId) && remotePhotosById.containsKey(currentPhotoId)) {
                 mappedPhotosByRemoteId.put(currentPhotoId, desiredPhoto);
+            }
+        }
+
+        for (DesiredImageHostingPhoto desiredPhoto : desiredState.getPhotos()) {
+            String currentPhotoId = desiredPhoto.getExternalServiceImageId();
+            if (hasText(currentPhotoId) && remotePhotosById.containsKey(currentPhotoId)) {
                 continue;
             }
 
@@ -187,33 +207,31 @@ public class DefaultImageHostingDbRepairPlanService implements ImageHostingDbRep
             if (titleMatches.size() == 1) {
                 HostedPhoto remotePhoto = titleMatches.getFirst();
                 if (claimedRemotePhotoIds.contains(remotePhoto.getId()) && !Objects.equals(currentPhotoId, remotePhoto.getId())) {
-                    actions.addPhotoAction(
-                            SyncActionType.REPAIR_PHOTO_ID,
+                    decisions.put(desiredPhoto, new PhotoDecision(
                             SyncActionSafety.BLOCKED,
-                            desiredPhoto,
                             "Remote Flickr photo match is already claimed by another DB photo",
                             photoRepairAttributes(remoteAlbum, remotePhoto, currentPhotoId, desiredTitle)
-                    );
+                    ));
+                    continue;
+                }
+                if (mappedPhotosByRemoteId.containsKey(remotePhoto.getId())) {
+                    unpairedPhotos.add(desiredPhoto);
                     continue;
                 }
                 mappedPhotosByRemoteId.put(remotePhoto.getId(), desiredPhoto);
-                actions.addPhotoAction(
-                        SyncActionType.REPAIR_PHOTO_ID,
+                decisions.put(desiredPhoto, new PhotoDecision(
                         hasText(currentPhotoId) ? SyncActionSafety.REQUIRES_REVIEW : SyncActionSafety.SAFE_AUTOMATIC,
-                        desiredPhoto,
                         hasText(currentPhotoId)
                                 ? "Repair stale DB Flickr photo id from unique remote title match"
                                 : "Repair missing DB Flickr photo id from unique remote title match",
                         photoRepairAttributes(remoteAlbum, remotePhoto, currentPhotoId, desiredTitle)
-                );
+                ));
                 continue;
             }
 
             if (titleMatches.size() > 1) {
-                actions.addPhotoAction(
-                        SyncActionType.REPAIR_PHOTO_ID,
+                ambiguousTitleDecisions.put(desiredPhoto, new PhotoDecision(
                         SyncActionSafety.BLOCKED,
-                        desiredPhoto,
                         "Multiple remote Flickr photos match the DB photo title; repair is ambiguous",
                         Map.of(
                                 "externalServiceImageId", value(currentPhotoId),
@@ -223,11 +241,85 @@ public class DefaultImageHostingDbRepairPlanService implements ImageHostingDbRep
                                         .filter(this::hasText)
                                         .collect(Collectors.joining(","))
                         )
+                ));
+            }
+            unpairedPhotos.add(desiredPhoto);
+        }
+
+        List<HostedPhoto> unpairedRemotePhotos = remotePhotos.stream()
+                .filter(photo -> hasText(photo.getId()))
+                .filter(photo -> !mappedPhotosByRemoteId.containsKey(photo.getId()))
+                .toList();
+        Map<String, String> unmatchedReasons = new LinkedHashMap<>();
+        if (!unpairedRemotePhotos.isEmpty()) {
+            HostedPhotoContentMatcher.MatchResult contentMatches = contentMatcher.match(unpairedPhotos, unpairedRemotePhotos);
+            for (HostedPhotoContentMatcher.PhotoMatch match : contentMatches.matches()) {
+                DesiredImageHostingPhoto desiredPhoto = match.itemPhoto();
+                String currentPhotoId = desiredPhoto.getExternalServiceImageId();
+                String matchedBy = match.matchedBy().attributeValue();
+                Map<String, String> attributes = new LinkedHashMap<>(photoRepairAttributes(
+                        remoteAlbum, match.hostedPhoto(), currentPhotoId, photoTitle(desiredPhoto)));
+                attributes.put(MATCHED_BY, matchedBy);
+                if (hasText(match.hostedMd5())) {
+                    attributes.put(REMOTE_MD5, match.hostedMd5());
+                }
+                mappedPhotosByRemoteId.put(match.hostedPhoto().getId(), desiredPhoto);
+                ambiguousTitleDecisions.remove(desiredPhoto);
+                decisions.put(desiredPhoto, new PhotoDecision(
+                        hasText(currentPhotoId) ? SyncActionSafety.REQUIRES_REVIEW : SyncActionSafety.SAFE_AUTOMATIC,
+                        (hasText(currentPhotoId)
+                                ? "Repair stale DB Flickr photo id from unique remote match by %s"
+                                : "Repair missing DB Flickr photo id from unique remote match by %s").formatted(matchedBy),
+                        attributes
+                ));
+            }
+            unmatchedReasons.putAll(contentMatches.unmatchedReasons());
+        }
+        decisions.putAll(ambiguousTitleDecisions);
+
+        for (DesiredImageHostingPhoto desiredPhoto : desiredState.getPhotos()) {
+            PhotoDecision decision = decisions.get(desiredPhoto);
+            if (decision != null) {
+                actions.addPhotoAction(
+                        SyncActionType.REPAIR_PHOTO_ID,
+                        decision.safety(),
+                        desiredPhoto,
+                        decision.description(),
+                        decision.attributes()
                 );
             }
         }
 
-        return mappedPhotosByRemoteId;
+        return new PhotoRepairOutcome(mappedPhotosByRemoteId, unmatchedReasons);
+    }
+
+    private record PhotoDecision(SyncActionSafety safety, String description, Map<String, String> attributes) {
+    }
+
+    /**
+     * @param mappedPhotosByRemoteId remote photo id to the item photo it was paired with
+     * @param unmatchedReasons       remote photo id to the reason nothing was paired with it
+     */
+    private record PhotoRepairOutcome(
+            Map<String, DesiredImageHostingPhoto> mappedPhotosByRemoteId,
+            Map<String, String> unmatchedReasons
+    ) {
+    }
+
+    /** One entry per unmatched remote photo: its id, its title and why no item photo was paired with it. */
+    private String unmatchedPhotoReport(
+            List<HostedPhoto> remotePhotos,
+            List<String> unmatchedRemotePhotoIds,
+            PhotoRepairOutcome photoRepairs
+    ) {
+        Map<String, HostedPhoto> remotePhotosById = remotePhotosById(remotePhotos);
+        return unmatchedRemotePhotoIds.stream()
+                .map(photoId -> "%s [%s]: %s".formatted(
+                        photoId,
+                        value(Optional.ofNullable(remotePhotosById.get(photoId)).map(HostedPhoto::getTitle).orElse(null)),
+                        photoRepairs.unmatchedReasons().getOrDefault(photoId, "No item photo was paired with it")
+                ))
+                .collect(Collectors.joining("; "));
     }
 
     private Map<String, String> photoRepairAttributes(
@@ -251,9 +343,10 @@ public class DefaultImageHostingDbRepairPlanService implements ImageHostingDbRep
             ImageHostingDesiredStateSnapshot desiredState,
             HostedAlbum remoteAlbum,
             List<HostedPhoto> remotePhotos,
-            Map<String, DesiredImageHostingPhoto> mappedPhotosByRemoteId,
+            PhotoRepairOutcome photoRepairs,
             PlanActionBuilder actions
     ) {
+        Map<String, DesiredImageHostingPhoto> mappedPhotosByRemoteId = photoRepairs.mappedPhotosByRemoteId();
         List<String> remotePhotoIds = remotePhotos.stream()
                 .map(HostedPhoto::getId)
                 .filter(this::hasText)
@@ -273,7 +366,8 @@ public class DefaultImageHostingDbRepairPlanService implements ImageHostingDbRep
                     Map.of(
                             "externalAlbumId", value(remoteAlbum.getId()),
                             "remotePhotoIds", String.join(",", remotePhotoIds),
-                            "unmatchedRemotePhotoIds", String.join(",", unmatchedRemotePhotoIds)
+                            "unmatchedRemotePhotoIds", String.join(",", unmatchedRemotePhotoIds),
+                            UNMATCHED_REMOTE_PHOTOS, unmatchedPhotoReport(remotePhotos, unmatchedRemotePhotoIds, photoRepairs)
                     )
             );
             return;

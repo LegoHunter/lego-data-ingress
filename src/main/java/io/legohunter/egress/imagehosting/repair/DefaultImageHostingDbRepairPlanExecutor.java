@@ -1,5 +1,8 @@
 package io.legohunter.egress.imagehosting.repair;
 
+import static io.legohunter.egress.imagehosting.repair.ImageHostingDbRepairAttributes.MATCHED_BY;
+import static io.legohunter.egress.imagehosting.repair.ImageHostingDbRepairAttributes.REMOTE_MD5;
+
 import io.legohunter.data.dao.ExternalImageAlbumDao;
 import io.legohunter.data.dao.ExternalImageAlbumImageDao;
 import io.legohunter.data.dao.ExternalImageDao;
@@ -153,8 +156,13 @@ public class DefaultImageHostingDbRepairPlanExecutor implements ImageHostingDbRe
         image.setExternalServiceImageId(remotePhotoId);
         attribute(action, "remoteTitle").filter(this::hasText).ifPresent(image::setTitle);
         attribute(action, "remotePhotoUrl").filter(this::hasText).ifPresent(image::setImageUrl);
-        image.setMd5AtUpload(inventoryPhoto.getMd5());
-        image.setMetadataHashAtSync(inventoryPhoto.getMetadataHash());
+        // A photo paired by the content matcher was uploaded by another system. What the host holds is recorded
+        // as it is, not as the item photo: the checksum of the hosted file, and no metadata hash, since the host
+        // still shows the other system's title and description. The next sync then sees both differences, replaces
+        // the file when it is not the stored one, and writes the title and description.
+        boolean pairedByContent = attribute(action, MATCHED_BY).filter(this::hasText).isPresent();
+        image.setMd5AtUpload(attribute(action, REMOTE_MD5).filter(this::hasText).orElse(inventoryPhoto.getMd5()));
+        image.setMetadataHashAtSync(pairedByContent ? null : inventoryPhoto.getMetadataHash());
         image.setSyncStatus(ExternalSyncStatus.SYNCED);
         image.setErrorMessage(null);
         image.setUploadedAt(Optional.ofNullable(image.getUploadedAt()).orElse(ZonedDateTime.now()));

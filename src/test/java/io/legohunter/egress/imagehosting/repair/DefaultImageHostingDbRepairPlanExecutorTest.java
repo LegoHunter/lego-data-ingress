@@ -118,6 +118,44 @@ class DefaultImageHostingDbRepairPlanExecutorTest {
     }
 
     @Test
+    void executeRecordsWhatTheHostHoldsForAPhotoPairedByTheContentMatcher() {
+        ExternalImage image = ExternalImage.builder()
+                .externalImageId(201L)
+                .externalServiceId(FLICKR_SERVICE_ID)
+                .itemInventoryPhotoId(11)
+                .build();
+        when(itemInventoryPhotoDao.findByItemInventoryPhotoId(11))
+                .thenReturn(Optional.of(photo(11, "md5-of-the-re-export", "hash-11")));
+        when(externalImageDao.findByExternalServiceIdAndExternalServiceImageId(FLICKR_SERVICE_ID, "photo-11"))
+                .thenReturn(Optional.empty());
+        when(externalImageDao.findByExternalImageId(201L)).thenReturn(Optional.of(image));
+
+        SyncReport report = executor.execute(SyncPlan.builder()
+                .planId("repair-plan-legacy")
+                .action(SyncAction.builder()
+                        .actionId("002-repair-photo-id")
+                        .type(SyncActionType.REPAIR_PHOTO_ID)
+                        .safety(SyncActionSafety.SAFE_AUTOMATIC)
+                        .attribute("externalServiceId", "10")
+                        .attribute("itemInventoryPhotoId", "11")
+                        .attribute("externalImageId", "201")
+                        .attribute("remotePhotoId", "photo-11")
+                        .attribute("remoteTitle", "Title [DSC_3581.JPG]")
+                        .attribute(ImageHostingDbRepairAttributes.MATCHED_BY, "captureTime")
+                        .attribute(ImageHostingDbRepairAttributes.REMOTE_MD5, "md5-of-the-legacy-upload")
+                        .build())
+                .build(), false);
+
+        assertThat(report.getResults()).extracting(result -> result.getStatus()).containsExactly(SyncActionStatus.SUCCEEDED);
+        assertThat(image.getExternalServiceImageId()).isEqualTo("photo-11");
+        // The file on the host is not the stored one, and its title is the legacy one: both stay visible as
+        // differences, so the next sync replaces the file and writes the title.
+        assertThat(image.getMd5AtUpload()).isEqualTo("md5-of-the-legacy-upload");
+        assertThat(image.getMetadataHashAtSync()).isNull();
+        verify(externalImageDao).upsert(image);
+    }
+
+    @Test
     void executeBlocksReviewRequiredActionUnlessAllowed() {
         SyncReport report = executor.execute(SyncPlan.builder()
                 .planId("repair-plan-1")
