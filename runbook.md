@@ -959,8 +959,21 @@ curl "$INGRESS/internal/catalog-load/bricklink"
 - A report has the outcome, the file, the load time, the counts (in the file, seen, added, changed, unchanged,
   rejected), and per item type the same counts, whether the load was recorded (and why not), the known items
   and how many are no longer listed. Rejected rows are listed with their reasons, the first 200 of them.
-- The report is also logged as `bricklink.catalog.load.result`, at INFO when the outcome is `COMPLETED` and at
-  WARN otherwise. That is the copy that survives a restart.
+- The report is also logged as `bricklink.catalog.load.result`, at INFO when the outcome is `COMPLETED` and
+  it has no notice, and at WARN otherwise. That is the copy that survives a restart.
+- `notices` is filled after a gear load, one line each, about the wooden toys (BrickLink keeps its early wooden
+  toys under gear). A notice does not change the outcome: the load itself went as reported.
+  - `pair 7: BrickLink no longer lists ferry, confirmed for wooden toys entry 330-ferry-1957; offered instead:
+    330 (by number)`: a pair you confirmed names an item BrickLink renumbered or removed. Confirm the new
+    item and remove the old pair (lego-data-service runbook, "Saying which BrickLink item a wooden toy is").
+  - `item 981 (330-ferry-1957): BrickLink no longer lists its item ferry; offered instead: ...`: a wooden toy
+    in hand is linked to such an item. Move its link with the catalog link replacement request.
+  - `item 982 (330-train-1943) has no BrickLink link; offered: pulltrain6 (confirmed)`: a wooden toy in hand
+    is not linked to BrickLink although an item is offered for its entry. The line repeats on every gear load
+    until the item is linked.
+  - `(confirmed)` is a pair you confirmed; `(by number)` is a suggestion of the number rule, to be checked by
+    eye. Nothing is linked or changed for you.
+  - A wooden toy with no BrickLink link and nothing offered is not mentioned: it is not sold on BrickLink.
 
 | Outcome | Meaning |
 | --- | --- |

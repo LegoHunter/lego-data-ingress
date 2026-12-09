@@ -1,8 +1,10 @@
 package io.legohunter.ingress.source.load;
 
 import io.legohunter.data.dao.ExternalCatalogItemDao;
+import io.legohunter.data.dao.LegoWoodenToyBricklinkPairDao;
 import io.legohunter.data.dto.ExternalService;
 import io.legohunter.ingress.source.load.CatalogFileLoadTracker.Recording;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -42,12 +44,24 @@ public class CatalogFileLoads {
     private final CatalogFileLoadTracker rebrickableSets;
     private final ExternalCatalogItemDao externalCatalogItemDao;
 
+    /** Without notices: a BrickLink gear load then says nothing about wooden toys. */
     public CatalogFileLoads(CatalogLoadMetrics metrics, ExternalCatalogItemDao externalCatalogItemDao,
-                            @Value("${lego.catalog-load.idle-timeout:15m}") Duration idleTimeout, Clock clock) {
+                            Duration idleTimeout, Clock clock) {
+        this(metrics, externalCatalogItemDao, idleTimeout, clock, null);
+    }
+
+    @Autowired
+    public CatalogFileLoads(CatalogLoadMetrics metrics, ExternalCatalogItemDao externalCatalogItemDao,
+                            @Value("${lego.catalog-load.idle-timeout:15m}") Duration idleTimeout, Clock clock,
+                            WoodenToyBricklinkNotices woodenToyBricklinkNotices) {
         this.externalCatalogItemDao = externalCatalogItemDao;
         this.bricklinkItems = new CatalogFileLoadTracker("bricklink", "bricklink", "bricklink.catalog.load",
                 metrics, idleTimeout, clock,
-                (itemType, loadTime, entries, rejected) -> recordItemLoad(BRICKLINK, itemType, loadTime, entries, rejected));
+                (itemType, loadTime, entries, rejected) -> recordItemLoad(BRICKLINK, itemType, loadTime, entries, rejected),
+                // BrickLink keeps its early wooden toys under gear: a gear load can drop or add one.
+                woodenToyBricklinkNotices == null ? null : itemTypes ->
+                        itemTypes.contains(LegoWoodenToyBricklinkPairDao.BRICKLINK_GEAR_ITEM_TYPE)
+                                ? woodenToyBricklinkNotices.notices() : List.of());
         this.bricklinkCategories = new CatalogFileLoadTracker("bricklink_category", "bricklink-categories",
                 "catalog.load", metrics, idleTimeout, clock, null);
         this.rebrickableThemes = new CatalogFileLoadTracker("rebrickable_theme", "rebrickable-themes",

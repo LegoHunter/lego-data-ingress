@@ -277,4 +277,44 @@ class CatalogFileLoadTrackerTest {
         assertThat(tracker.status().lastReports()).hasSize(10);
         assertThat(tracker.status().lastReport().fileKey()).isEqualTo("file-11");
     }
+
+    @Test
+    void aFinishedLoadCarriesItsNoticesAndAnUnfinishedOneHasNone() {
+        List<java.util.Set<String>> asked = new ArrayList<>();
+        CatalogFileLoadTracker tracker = new CatalogFileLoadTracker("bricklink", "bricklink", "bricklink.catalog.load",
+                metrics, Duration.ofMinutes(15), clock, (itemType, loadTime, entries, rejected) -> new Recording(true, "", 1, 0),
+                itemTypes -> {
+                    asked.add(itemTypes);
+                    return List.of("item 982 has no BrickLink link");
+                });
+
+        tracker.record(entry("bricklink/catalog/Gear.xml", 0, 2), "G", EntryOutcome.UNCHANGED, null);
+        assertThat(asked).isEmpty();
+        tracker.record(entry("bricklink/catalog/Gear.xml", 1, 2), "B", EntryOutcome.UNCHANGED, null);
+
+        assertThat(asked).containsExactly(java.util.Set.of("B", "G"));
+        assertThat(tracker.status().lastReport().notices()).containsExactly("item 982 has no BrickLink link");
+        assertThat(tracker.status().lastReport().outcome()).isEqualTo(CatalogFileLoadReport.Outcome.COMPLETED);
+
+        tracker.record(entry("bricklink/catalog/Books.xml", 0, 2), "B", EntryOutcome.UNCHANGED, null);
+        clock.now = clock.now.plus(Duration.ofMinutes(16));
+        tracker.expireIdle();
+        assertThat(tracker.status().lastReport().outcome()).isEqualTo(CatalogFileLoadReport.Outcome.INCOMPLETE);
+        assertThat(tracker.status().lastReport().notices()).isEmpty();
+    }
+
+    @Test
+    void noticesThatCannotBeWorkedOutDoNotLoseTheReport() {
+        CatalogFileLoadTracker tracker = new CatalogFileLoadTracker("bricklink", "bricklink", "bricklink.catalog.load",
+                metrics, Duration.ofMinutes(15), clock, (itemType, loadTime, entries, rejected) -> new Recording(true, "", 1, 0),
+                itemTypes -> {
+                    throw new IllegalStateException("database is away");
+                });
+
+        tracker.record(entry("bricklink/catalog/Gear.xml", 0, 1), "G", EntryOutcome.UNCHANGED, null);
+
+        assertThat(tracker.status().lastReport().outcome()).isEqualTo(CatalogFileLoadReport.Outcome.COMPLETED);
+        assertThat(tracker.status().lastReport().notices())
+                .containsExactly("the notices could not be worked out: IllegalStateException: database is away");
+    }
 }

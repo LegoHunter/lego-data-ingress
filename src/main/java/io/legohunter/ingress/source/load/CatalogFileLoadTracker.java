@@ -14,6 +14,7 @@ import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -51,6 +52,12 @@ public class CatalogFileLoadTracker {
         Recording record(String itemType, Instant loadTime, int entries, int rejected);
     }
 
+    /** Says what a finished load means for something outside it. See {@link CatalogFileLoadReport#notices()}. */
+    public interface NoticeSource {
+        /** @param itemTypes the item types the file carried */
+        List<String> notices(Set<String> itemTypes);
+    }
+
     /**
      * @param recorded       whether the load was recorded
      * @param reason         why not, or empty
@@ -79,6 +86,7 @@ public class CatalogFileLoadTracker {
     private final Duration idleTimeout;
     private final Clock clock;
     private final Recorder recorder;
+    private final NoticeSource noticeSource;
 
     private final Map<String, Run> runs = new LinkedHashMap<>();
     private final Deque<CatalogFileLoadReport> reports = new ArrayDeque<>();
@@ -91,6 +99,13 @@ public class CatalogFileLoadTracker {
      */
     public CatalogFileLoadTracker(String metricSource, String endpointName, String logName,
                                   CatalogLoadMetrics metrics, Duration idleTimeout, Clock clock, Recorder recorder) {
+        this(metricSource, endpointName, logName, metrics, idleTimeout, clock, recorder, null);
+    }
+
+    /** @param noticeSource adds notices to the report of a finished load, or null */
+    public CatalogFileLoadTracker(String metricSource, String endpointName, String logName,
+                                  CatalogLoadMetrics metrics, Duration idleTimeout, Clock clock, Recorder recorder,
+                                  NoticeSource noticeSource) {
         this.metricSource = metricSource;
         this.endpointName = endpointName;
         this.logName = logName;
@@ -98,6 +113,7 @@ public class CatalogFileLoadTracker {
         this.idleTimeout = idleTimeout;
         this.clock = clock;
         this.recorder = recorder;
+        this.noticeSource = noticeSource;
         metrics.register(metricSource, recorder == null
                 ? List.of("added", "changed", "unchanged", "rejected")
                 : List.of("added", "changed", "unchanged", "rejected", "no_longer_listed"), List.of());
@@ -164,7 +180,7 @@ public class CatalogFileLoadTracker {
     public synchronized void fileRejected(String fileKey, String reason) {
         Instant now = clock.instant();
         publish(new CatalogFileLoadReport(metricSource, Outcome.FILE_REJECTED, reason, fileKey, null, now, now,
-                0, 0, 0, 0, 0, 0, List.of(), List.of()));
+                0, 0, 0, 0, 0, 0, List.of(), List.of(), List.of()));
     }
 
     /** Gives up on a load whose entries stopped arriving. */
@@ -178,7 +194,7 @@ public class CatalogFileLoadTracker {
             Run run = runs.remove(loadKey);
             String message = ("this instance stored %d of the %d entries and no more arrived for %s; "
                     + "no load was recorded. Upload the file again").formatted(run.seen, run.total, idleTimeout);
-            publish(report(run, Outcome.INCOMPLETE, message, Map.of()));
+            publish(report(run, Outcome.INCOMPLETE, message, Map.of(), List.of()));
         }
     }
 
@@ -198,11 +214,26 @@ public class CatalogFileLoadTracker {
         }
         String message = run.untypedRejected > 0 ? "%d entries have no item type".formatted(run.untypedRejected) : "";
         boolean problems = run.rejected > 0 || recordings.values().stream().anyMatch(recording -> !recording.recorded());
-        publish(report(run, problems ? Outcome.COMPLETED_WITH_PROBLEMS : Outcome.COMPLETED, message, recordings));
+        publish(report(run, problems ? Outcome.COMPLETED_WITH_PROBLEMS : Outcome.COMPLETED, message, recordings,
+                notices(run)));
+    }
+
+    /** The notices of a finished load. Never throws: a notice that cannot be worked out must not lose the report. */
+    private List<String> notices(Run run) {
+        if (noticeSource == null) {
+            return List.of();
+        }
+        try {
+            return List.copyOf(noticeSource.notices(Set.copyOf(run.types.keySet())));
+        } catch (RuntimeException e) {
+            log.warn("{}.notices_failed source={} fileKey=\"{}\"", logName, metricSource, run.fileKey, e);
+            return List.of("the notices could not be worked out: " + reason(e));
+        }
     }
 
     /** @param recordings what the recorder said per item type; empty for a load that did not finish */
-    private CatalogFileLoadReport report(Run run, Outcome outcome, String message, Map<String, Recording> recordings) {
+    private CatalogFileLoadReport report(Run run, Outcome outcome, String message, Map<String, Recording> recordings,
+                                         List<String> notices) {
         List<ItemTypeResult> itemTypes = new ArrayList<>();
         run.types.forEach((itemType, tally) -> {
             Recording recording = recordings.getOrDefault(itemType,
@@ -213,7 +244,8 @@ public class CatalogFileLoadTracker {
         });
         return new CatalogFileLoadReport(metricSource, outcome, message, run.fileKey,
                 Instant.ofEpochSecond(run.loadEpochSecond), run.startedAt, clock.instant(), run.total, run.seen,
-                run.added, run.changed, run.unchanged, run.rejected, itemTypes, List.copyOf(run.rejectedEntries));
+                run.added, run.changed, run.unchanged, run.rejected, itemTypes, List.copyOf(run.rejectedEntries),
+                notices);
     }
 
     private void publish(CatalogFileLoadReport report) {
@@ -221,7 +253,7 @@ public class CatalogFileLoadTracker {
         while (reports.size() > REPORTS_KEPT) {
             reports.removeLast();
         }
-        if (report.outcome() == Outcome.COMPLETED) {
+        if (report.outcome() == Outcome.COMPLETED && report.notices().isEmpty()) {
             log.info("{}.result {}", logName, report);
         } else {
             log.warn("{}.result {}", logName, report);
