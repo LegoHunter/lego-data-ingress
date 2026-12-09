@@ -18,8 +18,8 @@
         <java.version>21</java.version>
         <spring-cloud.version>2025.0.1</spring-cloud.version>
         <springdoc-openapi.version>2.8.17</springdoc-openapi.version>
-        <bricklink-rest.version>2.0.0-SNAPSHOT</bricklink-rest.version>
-        <bricklink-ajax.version>2.0.0-SNAPSHOT</bricklink-ajax.version>
+        <bricklink-rest.version>2.0.0</bricklink-rest.version>
+        <bricklink-ajax.version>2.0.0</bricklink-ajax.version>
         <shipstation-rest.version>1.0.0</shipstation-rest.version>
         <github.organization>LegoHunter</github.organization>
         <github.repo.url>https://github.com/${github.organization}/lego-data-ingress.git</github.repo.url>
@@ -90,19 +90,19 @@
         <dependency>
             <groupId>io-legohunter</groupId>
             <artifactId>lego-data-starter</artifactId>
-            <version>1.1.0-SNAPSHOT</version>
+            <version>1.1.0</version>
         </dependency>
 
         <dependency>
             <groupId>io-legohunter</groupId>
             <artifactId>lego-data-model</artifactId>
-            <version>1.1.0-SNAPSHOT</version>
+            <version>1.1.0</version>
         </dependency>
 
         <dependency>
             <groupId>io.legohunter</groupId>
             <artifactId>lego-imaging</artifactId>
-            <version>1.4.0-SNAPSHOT</version>
+            <version>1.4.0</version>
         </dependency>
 
         <dependency>
