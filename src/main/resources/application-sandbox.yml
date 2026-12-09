@@ -50,7 +50,7 @@ spring:
       # a reply, so no single statement may run longer than this.
       data-source-properties:
         connectTimeout: 5000
-        socketTimeout: 120000
+        socketTimeout: 30000
 
 lego:
   photo-upload:

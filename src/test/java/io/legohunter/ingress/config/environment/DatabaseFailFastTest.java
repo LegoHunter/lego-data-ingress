@@ -96,7 +96,7 @@ class DatabaseFailFastTest {
         assertThat(pool.getConnectionTimeout() + pool.getValidationTimeout()).isLessThan(FAIL_FAST_LIMIT.toMillis());
         assertThat(pool.getDataSourceProperties())
                 .containsEntry("connectTimeout", "5000")
-                .containsEntry("socketTimeout", "120000");
+                .containsEntry("socketTimeout", "30000");
         // Hikari retires connections long before MySQL's wait_timeout (8 hours) closes them.
         assertThat(pool.getMaxLifetime()).isLessThanOrEqualTo(Duration.ofMinutes(30).toMillis());
     }
@@ -124,7 +124,7 @@ class DatabaseFailFastTest {
     @Test
     void anAttemptThatGetsNoReplyIsAbandonedAndTriedAgain() throws Exception {
         SilentServer silent = closeLater(new SilentServer());
-        // The shipped socketTimeout is two minutes. Shortened here, through the same property, so the
+        // The shipped socketTimeout is 30 seconds. Shortened here, through the same property, so the
         // test sees the driver give up; without a socketTimeout the first attempt never returns and
         // the pool makes no second one.
         HikariDataSource pool = pool("sandbox", "jdbc:mysql://127.0.0.1:" + silent.port() + "/lego", Map.of(

@@ -1138,7 +1138,7 @@ The limits are in `spring.datasource.hikari` in each `application-<env>.yml`:
 | `initialization-fail-timeout` | -1 | The pool starts without a first connection. A positive value makes callers start the pool one after another during an outage |
 | `validation-timeout` | 3 s | Testing a pooled connection before use. Must stay below `connection-timeout` |
 | `data-source-properties.connectTimeout` | 5 s | The MySQL driver opening a socket to a host that does not answer |
-| `data-source-properties.socketTimeout` | 120 s | The MySQL driver waiting for a reply. **No single statement may run longer than this**; a longer one fails with `Communications link failure` / `Read timed out`. Raise it here if a legitimate statement needs more |
+| `data-source-properties.socketTimeout` | 30 s | The MySQL driver waiting for a reply. **No single statement may run longer than this**; a longer one fails with `Communications link failure` / `Read timed out`. Raise it here if a legitimate statement needs more |
 
 The price crawler's own pool starts from the same settings. Hikari retires each connection after 30 minutes
 (its default `max-lifetime`), well below MySQL's `wait_timeout` of 8 hours. `DatabaseFailFastTest` holds these
@@ -1186,7 +1186,7 @@ settings in place.
 | `fulfillment.sync_job.apply_suppressed` | Apply was requested outside PROD. Expected; set `apply: false` in that profile. |
 | Startup fails on the environment check | The profile and the database disagree. Check the active profiles and the database configuration. If the message says the schema could not be read, the database did not answer within 10 seconds: see the next row. |
 | Readiness DOWN with `db` DOWN, `Connection is not available, request timed out` in the log | The pod cannot reach MySQL. Check that the host name in `database-configuration.yml` resolves from the pod to `10.0.2.51`, that MySQL is up on rasppi5-01, and `hikaricp_connections_pending`. It recovers on its own once MySQL answers; see "Probes and losing the database". |
-| A statement fails with `Communications link failure` after two minutes | It ran longer than `socketTimeout`. See "Probes and losing the database". |
+| A statement fails with `Communications link failure` after 30 seconds | It ran longer than `socketTimeout`. See "Probes and losing the database". |
 
 Read-only SQL (connect with the read-only identity; replace the schema with the environment's):
 
