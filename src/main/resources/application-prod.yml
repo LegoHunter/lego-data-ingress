@@ -44,18 +44,20 @@ lego:
       final-photo: lego-photos-prod
       uploads: lego-uploads-prod
   # The only runtime allowed to write to real orders (ShipStation, BrickLink order status,
-  # Drive Thru emails). See HOMELAB-14.
+  # Drive Thru emails). See HOMELAB-14. The jobs that do so are off until the PROD cutover (HOMELAB-199).
   environment:
     code: prod
     production: true
   bricklink:
     # Marketplace sync and pricing apply read the environment from lego.environment (application.yml).
     # The non-prod stockroom setting does not apply to PROD.
+    # Off until the PROD cutover. Until then the legacy system processes the real orders of the one
+    # BrickLink account; turn this on, together with lego.fulfillment.sync below, when it stops.
     orders:
       sync:
         scheduled:
-          enabled: true
-          apply: true
+          enabled: false
+          apply: false
           fixed-delay-ms: 3600000
     pricing:
       # Off until lego_prod exists (HOMELAB-56). Then decide where the one shared crawler runs (HOMELAB-32).
@@ -67,11 +69,15 @@ lego:
         enabled: false
       crawl:
         enabled: false
+  # Off until the PROD cutover, like lego.bricklink.orders.sync above. This job is the one that writes
+  # to real orders (ShipStation, BrickLink order status, Drive Thru emails); the legacy system does that
+  # until the cutover, and two systems must never work the same orders. At the cutover set enabled and
+  # apply to true in both blocks.
   fulfillment:
     sync:
       scheduled:
-        enabled: true
-        apply: true
+        enabled: false
+        apply: false
         fixed-delay-ms: 3600000
 
 # redpanda-prod (HOMELAB-47): a dedicated 3-broker cluster. In the cluster the kubernetes profile sets

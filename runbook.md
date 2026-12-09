@@ -342,6 +342,8 @@ Where they run: SANDBOX (both `APPLY`), DEV (both `DRY_RUN`), PROD (off until th
 - **`FulfillmentScheduledSyncJob`** maps invoiced, staged orders to ShipStation orders, records shipments and
   marks BrickLink orders shipped. It writes only when `lego.fulfillment.sync.scheduled.apply=true` **and**
   `lego.environment.production=true`. Elsewhere it logs `fulfillment.sync_job.apply_suppressed` and maps only.
+  In PROD this job and the order sync are both off until the PROD cutover (`application-prod.yml`): the
+  legacy system processes the real orders until then. Turn both on together at the cutover.
 
 ## Photos, catalog and image hosting
 

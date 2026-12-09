@@ -149,11 +149,15 @@ class SpringProfileEnvironmentTest {
     }
 
     @Test
-    void prodKeepsShipStationFulfillment() {
+    void prodKeepsTheShipStationStarterWithItsOrderJobsOffUntilTheCutover() {
+        // HOMELAB-199: until the PROD cutover the legacy system processes the real orders. The order sync and
+        // the fulfillment sync are turned on together at the cutover.
         Properties effective = podConfiguration("prod");
 
-        assertThat(String.valueOf(effective.get("lego.fulfillment.sync.scheduled.enabled"))).isEqualTo("true");
-        assertThat(String.valueOf(effective.get("lego.fulfillment.sync.scheduled.apply"))).isEqualTo("true");
+        assertThat(String.valueOf(effective.get("lego.bricklink.orders.sync.scheduled.enabled"))).isEqualTo("false");
+        assertThat(String.valueOf(effective.get("lego.bricklink.orders.sync.scheduled.apply"))).isEqualTo("false");
+        assertThat(String.valueOf(effective.get("lego.fulfillment.sync.scheduled.enabled"))).isEqualTo("false");
+        assertThat(String.valueOf(effective.get("lego.fulfillment.sync.scheduled.apply"))).isEqualTo("false");
         // PROD keeps the starter, which refuses to start without ShipStation credentials.
         assertThat(effective.get("spring.autoconfigure.exclude")).isNull();
     }
