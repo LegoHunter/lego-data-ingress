@@ -1117,6 +1117,33 @@ Flickr uses two files. `flickr-api-keys.yml` (Global) holds the API application'
 environment's Flickr account: `flickr.userId`, `flickr.secrets.token` and `flickr.secrets.tokenSecret`. SANDBOX,
 DEV and PROD each publish to their own Flickr account.
 
+**Probes and losing the database.** Liveness (`/actuator/health/liveness`) never looks at the database, so
+Kubernetes does not restart the pod because MySQL is away. Readiness (`/actuator/health/readiness`) includes the
+`db` check and the image-hosting check. When the database cannot be reached (HOMELAB-10):
+
+- readiness answers DOWN in about 10 seconds, and callers do not queue behind each other;
+- Traefik stops routing to the pod after 6 failed checks (about a minute);
+- jobs fail their run and try again on their next schedule;
+- when the database is back, the pool reconnects on its own and readiness returns to UP within about a minute.
+  No restart is needed.
+
+A pod that *starts* while the database is away fails the environment check after about 10 seconds and
+Kubernetes restarts it until the database answers.
+
+The limits are in `spring.datasource.hikari` in each `application-<env>.yml`:
+
+| Setting | Value | What it bounds |
+| --- | --- | --- |
+| `connection-timeout` | 10 s | How long a caller waits for a connection, and so the readiness check |
+| `initialization-fail-timeout` | -1 | The pool starts without a first connection. A positive value makes callers start the pool one after another during an outage |
+| `validation-timeout` | 3 s | Testing a pooled connection before use. Must stay below `connection-timeout` |
+| `data-source-properties.connectTimeout` | 5 s | The MySQL driver opening a socket to a host that does not answer |
+| `data-source-properties.socketTimeout` | 120 s | The MySQL driver waiting for a reply. **No single statement may run longer than this**; a longer one fails with `Communications link failure` / `Read timed out`. Raise it here if a legitimate statement needs more |
+
+The price crawler's own pool starts from the same settings. Hikari retires each connection after 30 minutes
+(its default `max-lifetime`), well below MySQL's `wait_timeout` of 8 hours. `DatabaseFailFastTest` holds these
+settings in place.
+
 **Endpoints.** All are internal and behind cluster access. OpenAPI is at `/swagger-ui/index.html`.
 
 | Endpoint | Does |
@@ -1157,7 +1184,9 @@ DEV and PROD each publish to their own Flickr account.
 | Crawl outcome `BLACKOUT` | Inside the blackout window. Expected. |
 | `bricklink.lot_audit.violation` | Move the lot back to the right stockroom by hand, then investigate. |
 | `fulfillment.sync_job.apply_suppressed` | Apply was requested outside PROD. Expected; set `apply: false` in that profile. |
-| Startup fails on the environment check | The profile and the database disagree. Check the active profiles and the database configuration. |
+| Startup fails on the environment check | The profile and the database disagree. Check the active profiles and the database configuration. If the message says the schema could not be read, the database did not answer within 10 seconds: see the next row. |
+| Readiness DOWN with `db` DOWN, `Connection is not available, request timed out` in the log | The pod cannot reach MySQL. Check that the host name in `database-configuration.yml` resolves from the pod to `10.0.2.51`, that MySQL is up on rasppi5-01, and `hikaricp_connections_pending`. It recovers on its own once MySQL answers; see "Probes and losing the database". |
+| A statement fails with `Communications link failure` after two minutes | It ran longer than `socketTimeout`. See "Probes and losing the database". |
 
 Read-only SQL (connect with the read-only identity; replace the schema with the environment's):
 
@@ -1206,6 +1235,7 @@ and defaults are in these classes (`src/main/java/io/legohunter/ingress/` unless
 | Prefix | Class | Notes |
 | --- | --- | --- |
 | `lego.environment` | lego-data starter | `code`, `production`; checked against the database at startup |
+| `spring.datasource.hikari` | HikariCP, bound by the lego-data starter | pool size, UTC sessions, and the timeouts under "Probes and losing the database" |
 | `lego.bricklink.pricing.want-list` | `pricing/BricklinkWantListSyncProperties` | |
 | `lego.bricklink.pricing.crawl` | `pricing/BricklinkPricingCrawlProperties` | cadence, backoff, blackout, batch size |
 | `lego.marketplace-pricing.schema` | lego-data | the shared schema's name (`marketplace_pricing`) |

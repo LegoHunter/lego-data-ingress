@@ -23,16 +23,28 @@ spring:
       # MySQL on rasppi5-01 runs on Eastern time. Run every session in UTC so CURRENT_TIMESTAMP
       # defaults, NOW() and TIMESTAMP columns agree with the UTC values the application writes.
       connection-init-sql: "SET time_zone = '+00:00'"
+      # Losing the database must fail fast and recover without a restart (HOMELAB-10). A caller waits
+      # at most connection-timeout for a connection, so the readiness check answers DOWN in about 10 s.
       connection-timeout: 10000
       idle-timeout: 30000
       connection-test-query: SELECT 1
-      initialization-fail-timeout: 10000
+      # -1: the pool starts without waiting for a first connection. With a positive value every caller
+      # that arrives while the database is away starts the pool again, one caller at a time, and the
+      # callers queue behind each other for as long as the outage lasts.
+      initialization-fail-timeout: -1
       auto-commit: false
-      login-timeout: 10000
       minimum-idle: 10
       maximum-pool-size: 40
-      validation-timeout: 10000
+      # Must stay below connection-timeout.
+      validation-timeout: 3000
       pool-name: rasppi5-01-mysql-jdbc-pool
+      # MySQL Connector/J waits without limit by default, so one attempt against a host that does not
+      # answer blocks the pool's only connection-creating thread, and the pool cannot recover when the
+      # database is back. connectTimeout bounds opening the socket. socketTimeout bounds every wait for
+      # a reply, so no single statement may run longer than this.
+      data-source-properties:
+        connectTimeout: 5000
+        socketTimeout: 120000
 
 lego:
   photo-upload:
