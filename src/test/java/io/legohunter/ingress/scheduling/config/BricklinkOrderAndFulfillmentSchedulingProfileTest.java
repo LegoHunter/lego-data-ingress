@@ -65,8 +65,17 @@ class BricklinkOrderAndFulfillmentSchedulingProfileTest {
     }
 
     @Test
-    void productionProfileResolvesToOneHourForBothJobs() {
-        assertCadence(effectiveSchedule("prod", "kubernetes"), 3_600_000L, true);
+    void productionProfileKeepsBothJobsOffUntilTheCutoverWithAnHourlyCadence() {
+        // HOMELAB-199: until the PROD cutover the legacy system processes the real orders, so neither job
+        // runs in PROD. The hourly cadence stays configured for the day they are turned on.
+        EffectiveSchedule production = effectiveSchedule("prod", "kubernetes");
+
+        assertThat(production.orderFixedDelayMs()).isEqualTo(3_600_000L);
+        assertThat(production.fulfillmentFixedDelayMs()).isEqualTo(3_600_000L);
+        assertThat(production.orderEnabled()).isFalse();
+        assertThat(production.orderApply()).isFalse();
+        assertThat(production.fulfillmentEnabled()).isFalse();
+        assertThat(production.fulfillmentApply()).isFalse();
     }
 
     @Test
@@ -75,9 +84,10 @@ class BricklinkOrderAndFulfillmentSchedulingProfileTest {
         assertNonProductionOrderWrites(effectiveSchedule("sandbox", "kubernetes"));
         assertNonProductionOrderWrites(effectiveSchedule("dev", "kubernetes"));
 
+        // PROD is the production runtime, but its fulfillment job stays off until the cutover (HOMELAB-199).
         EffectiveSchedule production = effectiveSchedule("prod", "kubernetes");
         assertThat(production.production()).isTrue();
-        assertThat(production.fulfillmentApply()).isTrue();
+        assertThat(production.fulfillmentApply()).isFalse();
     }
 
     private void assertCadence(EffectiveSchedule schedule, long expectedDelayMs) {
