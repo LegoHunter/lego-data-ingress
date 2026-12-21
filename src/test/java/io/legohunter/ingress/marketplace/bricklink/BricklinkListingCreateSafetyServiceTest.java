@@ -6,6 +6,8 @@ import io.legohunter.data.dto.ItemInventory;
 import io.legohunter.data.dto.MarketplaceListing;
 import io.legohunter.data.dto.MarketplaceListingSyncRequest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
 
@@ -48,6 +50,29 @@ class BricklinkListingCreateSafetyServiceTest {
 
         assertThat(result.allowed()).isFalse();
         assertThat(result.statusCode()).isEqualTo("NON_PROD_PUBLIC_VISIBILITY_FORBIDDEN");
+    }
+
+    /**
+     * The states of an item that is not there to sell (HOMELAB-213): not confirmed as held, a custom model
+     * not built yet, paid for but not received, decals that are on a model. No lot is created for any of
+     * them, although everything else about the item and its listing allows it.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"UNCONFIRMED", "NOT_BUILT", "NOT_RECEIVED", "APPLIED"})
+    void blocksAnItemInAStateThatIsNotForSale(String inventoryStateCode) {
+        ItemInventory notForSale = itemInventory();
+        notForSale.setInventoryStateCode(inventoryStateCode);
+
+        BricklinkListingCreateSafetyResult result = service.verify(
+                properties(false),
+                listing(),
+                bricklinkListing(),
+                notForSale,
+                request(false)
+        );
+
+        assertThat(result.allowed()).isFalse();
+        assertThat(result.statusCode()).isEqualTo("INVENTORY_NOT_AVAILABLE");
     }
 
     @Test
