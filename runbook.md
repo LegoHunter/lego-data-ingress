@@ -110,6 +110,26 @@ Crawls the combined want list once, for every environment. Each run:
 do not count against the target. The run stops at the first outage, with outcome `OUTAGE`, and no manual reset is
 needed afterwards (HOMELAB-78).
 
+**Extended Descriptions** (HOMELAB-229, `lego.bricklink.pricing.crawl.extended-description`, on in SANDBOX).
+BrickLink limits a lot's short description to 255 characters, and sellers put the detail (box, instructions,
+missing parts) in the Extended Description. `catalogifs.ajax` only flags it (`hasExtendedDescription`). The text
+is in the seller's store, where only a browser gets it, so the crawler asks this environment's BrickLink web
+gateway (`GET /stores/{seller}/lots/{lot}/extended-description`): two BrickLink page requests per read. It goes
+into `market_listing.extended_description`, with `extended_description_fetched_at` saying when it was read.
+
+- A lot without the flag is never read.
+- A lot read before, whose short description is unchanged and whose text is younger than `refresh-after` (30
+  days), gets the text of its previous row with no request. The copy keeps the original read time.
+- Every other flagged lot is read: a new lot, a lot whose short description changed, and a lot whose text is
+  older than `refresh-after`. `refresh-after: 0` never reads a lot again for its age.
+- A read that fails never fails the crawl. The listing is stored without the text, or with its previous text
+  when its short description is unchanged, and the lot is tried again at its next crawl.
+- A run stops reading after a gateway that cannot work (signed out, recovering, busy, unreachable), after
+  `max-failures-per-run` (3) failed reads, or after `max-reads-per-run` (30) reads. Log line:
+  `bricklink.pricing.crawl.extended_description.stopped reason=...`.
+- Each run that met a flagged lot logs
+  `bricklink.pricing.crawl.extended_descriptions read=.. reused=.. keptOld=.. notRead=.. lotsGone=.. failed=.. stoppedBy=..`.
+
 To test crawler changes from a branch, point it at `lego.marketplace-pricing.schema=marketplace_pricing_scratch`,
 never at the real schema.
 
@@ -1250,7 +1270,7 @@ and defaults are in these classes (`src/main/java/io/legohunter/ingress/` unless
 | `lego.environment` | lego-data starter | `code`, `production`; checked against the database at startup |
 | `spring.datasource.hikari` | HikariCP, bound by the lego-data starter | pool size, UTC sessions, and the timeouts under "Probes and losing the database" |
 | `lego.bricklink.pricing.want-list` | `pricing/BricklinkWantListSyncProperties` | |
-| `lego.bricklink.pricing.crawl` | `pricing/BricklinkPricingCrawlProperties` | cadence, backoff, blackout, batch size |
+| `lego.bricklink.pricing.crawl` | `pricing/BricklinkPricingCrawlProperties` | cadence, backoff, blackout, batch size, and `extended-description` (reads through the web gateway) |
 | `lego.marketplace-pricing.schema` | lego-data | the shared schema's name (`marketplace_pricing`) |
 | `lego.pricing.reprice` | `pricing/RepriceProperties` | mode, batch, hand-off limit |
 | `lego.pricing.reprice.algorithm` | `pricing/RepriceAlgorithmProperties` | the formula's levers |

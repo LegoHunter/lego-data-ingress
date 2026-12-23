@@ -29,6 +29,7 @@ public class BricklinkPricingCrawlProperties {
     private String claimedBy;
     private Blackout blackout = new Blackout();
     private Scheduled scheduled = new Scheduled();
+    private ExtendedDescription extendedDescription = new ExtendedDescription();
 
 
 
@@ -96,6 +97,33 @@ public class BricklinkPricingCrawlProperties {
         private LocalTime start = LocalTime.of(21, 30);
         private LocalTime end = LocalTime.of(8, 30);
         private boolean weekdaysOnly = true;
+    }
+
+    /**
+     * Reading the Extended Description of crawled lots through the BrickLink web gateway. See
+     * {@link CrawledLotExtendedDescriptions} for when a lot is read.
+     */
+    @Getter
+    @Setter
+    public static class ExtendedDescription {
+        private boolean enabled = false;
+        /** Most reads asked of the gateway in one crawl run. Each read is two BrickLink page requests. */
+        private int maxReadsPerRun = 30;
+        /** After this many failed reads in one crawl run, the run reads no more. */
+        private int maxFailuresPerRun = 3;
+        /**
+         * A text older than this is read again even when the lot's short description is unchanged, because a
+         * seller can edit the Extended Description alone. Zero: never read a lot twice for its age.
+         */
+        private Duration refreshAfter = Duration.ofDays(30);
+
+        public int effectiveMaxReadsPerRun() {
+            return Math.max(0, maxReadsPerRun);
+        }
+
+        public int effectiveMaxFailuresPerRun() {
+            return Math.max(1, maxFailuresPerRun);
+        }
     }
 
     @Getter

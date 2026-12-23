@@ -19,7 +19,8 @@ import java.util.Map;
 /** {@link BricklinkWebGatewayClient} over HTTP. */
 @Slf4j
 @Component
-@ConditionalOnExpression("${lego.bricklink.lot-image-sync.enabled:false} or ${lego.bricklink.extended-description-sync.enabled:false}")
+@ConditionalOnExpression("${lego.bricklink.lot-image-sync.enabled:false} or ${lego.bricklink.extended-description-sync.enabled:false}"
+        + " or ${lego.bricklink.pricing.crawl.extended-description.enabled:false}")
 public class HttpBricklinkWebGatewayClient implements BricklinkWebGatewayClient {
     static final String UNREACHABLE = "UNREACHABLE";
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -77,6 +78,21 @@ public class HttpBricklinkWebGatewayClient implements BricklinkWebGatewayClient 
         }
     }
 
+    @Override
+    public Answer readStoreLotExtendedDescription(String sellerUsername, long lotId) {
+        try {
+            return restClient.get()
+                    .uri(baseUrl() + "/stores/{sellerUsername}/lots/{lotId}/extended-description", sellerUsername, lotId)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + properties.getCallerToken())
+                    .exchange((request, response) -> answer(
+                            response.getStatusCode().value(),
+                            new String(response.getBody().readAllBytes(), StandardCharsets.UTF_8)));
+        } catch (RuntimeException e) {
+            log.warn("bricklink.web_gateway.unreachable lotId={} error={}", lotId, e.getClass().getSimpleName());
+            return new Answer(Kind.CANNOT_WORK, UNREACHABLE, "The BrickLink web gateway could not be reached: " + e.getClass().getSimpleName());
+        }
+    }
+
     /** The gateway answers errors as {"code": "...", "message": "..."}. */
     static Answer answer(int status, String body) {
         if (status == 200) {
@@ -102,7 +118,7 @@ public class HttpBricklinkWebGatewayClient implements BricklinkWebGatewayClient 
         };
     }
 
-    /** The {@code extendedDescription} of a 200 answer to an Extended Description write; null for anything else. */
+    /** The {@code extendedDescription} of a 200 answer to an Extended Description write or read; null for anything else. */
     private static String storedExtendedDescription(String body) {
         try {
             JsonNode json = MAPPER.readTree(body == null ? "" : body);

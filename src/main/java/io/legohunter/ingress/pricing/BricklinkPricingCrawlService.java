@@ -20,6 +20,8 @@ import io.legohunter.data.dto.CrawlTarget;
 import io.legohunter.data.dto.MarketListing;
 import io.legohunter.data.dto.MarketSnapshot;
 import io.legohunter.data.dto.MarketplaceItem;
+import io.legohunter.ingress.marketplace.bricklink.BricklinkWebGatewayClient;
+import io.legohunter.ingress.marketplace.bricklink.BricklinkWebGatewayProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
@@ -63,6 +65,10 @@ import java.util.regex.Pattern;
  * failure of the item: the attempt is logged as {@code FAILED_OUTAGE}, the target keeps its failure count and is
  * retried after the backoff, and the run stops with outcome {@code OUTAGE} without touching the rest of the queue.
  *
+ * <p>A lot that BrickLink flags as having an Extended Description gets that text too, read through the BrickLink
+ * web gateway only when it has to be (HOMELAB-229, {@link CrawledLotExtendedDescriptions}). That text is an
+ * extra: no failure to read it fails the snapshot or the target.
+ *
  * <p>The crawler reads and writes the shared schema through {@link PricingCrawlerDaos}. Where
  * {@code lego.marketplace-pricing.crawler.database-key-name} is set, that is the crawler's own MySQL account and
  * connection, so the environment's account needs no write access to the crawl tables. The job lock stays on the
@@ -102,12 +108,15 @@ public class BricklinkPricingCrawlService {
     private final MarketSnapshotDao marketSnapshotDao;
     private final MarketListingDao marketListingDao;
     private final ObjectMapper objectMapper;
+    private final CrawledLotExtendedDescriptions extendedDescriptions;
 
     public BricklinkPricingCrawlService(
             BricklinkAjaxClient bricklinkAjaxClient,
             BricklinkPricingCrawlProperties properties,
             PricingCrawlerDaos daos,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            Optional<BricklinkWebGatewayClient> webGateway,
+            BricklinkWebGatewayProperties webGatewayProperties
     ) {
         this.bricklinkAjaxClient = bricklinkAjaxClient;
         this.properties = properties;
@@ -118,9 +127,12 @@ public class BricklinkPricingCrawlService {
         this.marketSnapshotDao = daos.marketSnapshotDao();
         this.marketListingDao = daos.marketListingDao();
         this.objectMapper = objectMapper;
-        log.info("BrickLink price crawler: {}", daos.ownConnection()
+        this.extendedDescriptions = new CrawledLotExtendedDescriptions(properties.getExtendedDescription(),
+                daos.marketListingDao(), webGateway.orElse(null), webGatewayProperties.configured());
+        log.info("BrickLink price crawler: {}; Extended Descriptions {}", daos.ownConnection()
                 ? "its own database connection"
-                : "the environment's database connection");
+                : "the environment's database connection",
+                properties.getExtendedDescription().isEnabled() ? "read through the web gateway" : "not read");
     }
 
     public BricklinkPricingCrawlResult runOnce() {
@@ -150,7 +162,16 @@ public class BricklinkPricingCrawlService {
             }
         }
 
+        logExtendedDescriptions(counters.extendedDescriptions);
         return result(outcome(counters), counters, start);
+    }
+
+    private void logExtendedDescriptions(CrawledLotExtendedDescriptions.Run run) {
+        if (run.sawFlaggedLots()) {
+            log.info("bricklink.pricing.crawl.extended_descriptions read={} reused={} keptOld={} notRead={} lotsGone={} failed={} stoppedBy={}",
+                    run.read, run.reused, run.keptOld, run.notRead, run.notFound, run.failed,
+                    run.stoppedBy == null ? "none" : run.stoppedBy);
+        }
     }
 
     private void scheduleTargets(ZonedDateTime runAt, CrawlCounters counters) {
@@ -303,7 +324,9 @@ public class BricklinkPricingCrawlService {
                         snapshot.getMarketSnapshotId(), lot.getIdInv(), lot.getMDisplaySalePrice());
                 continue;
             }
-            marketListingDao.insert(marketListing(snapshot, lot));
+            MarketListing listing = marketListing(snapshot, lot);
+            extendedDescriptions.capture(listing, lot, now(), counters.extendedDescriptions);
+            marketListingDao.insert(listing);
             counters.listingsWritten++;
         }
         return snapshot;
@@ -559,6 +582,7 @@ public class BricklinkPricingCrawlService {
         private int idItemsResolved;
         private int failedFetches;
         private boolean outage;
+        private final CrawledLotExtendedDescriptions.Run extendedDescriptions = new CrawledLotExtendedDescriptions.Run();
 
         boolean scheduledAnything() {
             return targetsCreated > 0 || targetsReenabled > 0 || targetsDisabled > 0;

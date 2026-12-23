@@ -166,6 +166,16 @@ lego:
         enabled: false
         results-per-page: 500
         max-attempts: 3
+        # The Extended Description of each crawled lot that BrickLink flags as having one (HOMELAB-229), read
+        # from the seller's store through this environment's BrickLink web gateway (lego.bricklink.web-gateway):
+        # two BrickLink page requests per read. A lot is read when it is new, when its short description changed,
+        # or when its text is older than refresh-after; otherwise it gets the text of its previous row. A read
+        # that fails never fails the crawl. Off here; the one deployment that crawls switches it on.
+        extended-description:
+          enabled: false
+          max-reads-per-run: 30
+          max-failures-per-run: 3
+          refresh-after: 30d
         scheduled:
           enabled: false
           fixed-delay-ms: 300000

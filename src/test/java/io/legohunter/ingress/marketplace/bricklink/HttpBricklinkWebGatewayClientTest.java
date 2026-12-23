@@ -128,6 +128,47 @@ class HttpBricklinkWebGatewayClientTest {
     }
 
     @Test
+    void readsTheExtendedDescriptionOfAnotherSellersLotWithTheCallerToken() throws IOException {
+        AtomicReference<String> method = new AtomicReference<>();
+        AtomicReference<String> path = new AtomicReference<>();
+        AtomicReference<String> authorization = new AtomicReference<>();
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            method.set(exchange.getRequestMethod());
+            path.set(exchange.getRequestURI().getPath());
+            authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            byte[] response = "{\"sellerUsername\":\"super.brick_ster-1\",\"lotId\":499420907,\"extendedDescription\":\"Missing 2 windows \u2705\"}"
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+
+        Answer answer = client("http://127.0.0.1:" + server.getAddress().getPort())
+                .readStoreLotExtendedDescription("super.brick_ster-1", 499420907L);
+
+        assertThat(answer.kind()).isEqualTo(Kind.STORED);
+        assertThat(answer.storedText()).isEqualTo("Missing 2 windows \u2705");
+        assertThat(method.get()).isEqualTo("GET");
+        assertThat(path.get()).isEqualTo("/stores/super.brick_ster-1/lots/499420907/extended-description");
+        assertThat(authorization.get()).isEqualTo("Bearer test-caller-token");
+    }
+
+    @Test
+    void aLotTheStoreNoLongerHasIsRefusedAndAnUnreachableGatewayCannotWorkForTheReadEither() {
+        Answer gone = HttpBricklinkWebGatewayClient.answer(404,
+                "{\"code\":\"STORE_LOT_NOT_FOUND\",\"message\":\"The store of seller a has no lot 1\"}");
+        assertThat(gone.kind()).isEqualTo(Kind.REFUSED);
+        assertThat(gone.code()).isEqualTo("STORE_LOT_NOT_FOUND");
+
+        Answer unreachable = client("http://127.0.0.1:1").readStoreLotExtendedDescription("a", 1L);
+        assertThat(unreachable.kind()).isEqualTo(Kind.CANNOT_WORK);
+        assertThat(unreachable.code()).isEqualTo(HttpBricklinkWebGatewayClient.UNREACHABLE);
+    }
+
+    @Test
     void anUnreachableGatewayCannotWorkForTheExtendedDescriptionEither() {
         Answer answer = client("http://127.0.0.1:1").putExtendedDescription(1L, "");
 

@@ -151,6 +151,9 @@ lego:
         schedule-jitter: 30s
         retry-backoff: 6h
         claim-stale-after: 2h
+        # The crawler also reads the Extended Description of flagged lots, through the SANDBOX web gateway.
+        extended-description:
+          enabled: true
         blackout:
           enabled: true
           zone-id: America/New_York
