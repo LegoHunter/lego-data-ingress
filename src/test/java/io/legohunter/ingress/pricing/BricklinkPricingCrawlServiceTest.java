@@ -20,6 +20,10 @@ import io.legohunter.data.dto.CrawlTarget;
 import io.legohunter.data.dto.MarketListing;
 import io.legohunter.data.dto.MarketSnapshot;
 import io.legohunter.data.dto.MarketplaceItem;
+import io.legohunter.ingress.marketplace.bricklink.BricklinkWebGatewayClient;
+import io.legohunter.ingress.marketplace.bricklink.BricklinkWebGatewayClient.Answer;
+import io.legohunter.ingress.marketplace.bricklink.BricklinkWebGatewayClient.Kind;
+import io.legohunter.ingress.marketplace.bricklink.BricklinkWebGatewayProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -35,6 +39,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
@@ -57,6 +62,8 @@ class BricklinkPricingCrawlServiceTest {
     private MarketSnapshotDao marketSnapshotDao;
     private MarketListingDao marketListingDao;
     private BricklinkPricingCrawlProperties properties;
+    private BricklinkWebGatewayClient webGateway;
+    private BricklinkWebGatewayProperties webGatewayProperties;
     private ZonedDateTime now;
     private BricklinkPricingCrawlService service;
 
@@ -74,6 +81,10 @@ class BricklinkPricingCrawlServiceTest {
         properties.setWorkerBatchSize(5);
         properties.setResultsPerPage(500);
         properties.setClaimedBy("crawler-test");
+        webGateway = mock(BricklinkWebGatewayClient.class);
+        webGatewayProperties = new BricklinkWebGatewayProperties();
+        webGatewayProperties.setBaseUrl("http://bricklink-web-gateway:8080");
+        webGatewayProperties.setCallerToken("test-caller-token");
         now = NOW;
 
         when(crawlTargetDao.findWantedWithoutTarget("BRICKLINK")).thenReturn(List.of());
@@ -105,7 +116,7 @@ class BricklinkPricingCrawlServiceTest {
         service = new BricklinkPricingCrawlService(ajaxClient, properties,
                 new PricingCrawlerDaos(canonicalItemDao, marketplaceItemDao, crawlTargetDao, crawlAttemptDao,
                         marketSnapshotDao, marketListingDao, false),
-                new ObjectMapper()) {
+                new ObjectMapper(), Optional.of(webGateway), webGatewayProperties) {
             @Override
             ZonedDateTime now() {
                 return now;
@@ -206,6 +217,190 @@ class BricklinkPricingCrawlServiceTest {
         assertThat(target.getLastMarketSnapshotId()).isEqualTo(500L);
         assertThat(target.getConsecutiveFailureCount()).isZero();
         assertThat(target.getNextDueAt()).isEqualTo(NOW.plusDays(7));
+    }
+
+    @Test
+    void withTheSettingOffAFlaggedLotIsStoredWithoutAskingTheGateway() {
+        ItemForSale flagged = flaggedLot(3001, "seller-a", "See extended");
+
+        List<MarketListing> stored = crawl(flagged);
+
+        assertThat(stored.get(0).getExtendedDescription()).isNull();
+        verify(webGateway, never()).readStoreLotExtendedDescription(anyString(), anyLong());
+        verify(marketListingDao, never()).findLatestWithExtendedDescription(anyString(), anyString());
+    }
+
+    @Test
+    void aNewFlaggedLotIsReadThroughTheGatewayAndALotWithoutTheFlagIsNot() {
+        properties.getExtendedDescription().setEnabled(true);
+        ItemForSale flagged = flaggedLot(3001, "seller-a", "See extended");
+        ItemForSale plain = lot(3002, "seller-b", "Store B", "US $250.00", "US $250.00", "U", "C");
+        when(marketListingDao.findLatestWithExtendedDescription("BRICKLINK", "3001")).thenReturn(Optional.empty());
+        when(webGateway.readStoreLotExtendedDescription("seller-a", 3001L)).thenReturn(read("Missing 2 windows \u2705"));
+
+        List<MarketListing> stored = crawl(flagged, plain);
+
+        assertThat(stored.get(0).getExtendedDescription()).isEqualTo("Missing 2 windows \u2705");
+        assertThat(stored.get(0).getExtendedDescriptionFetchedAt()).isEqualTo(NOW);
+        assertThat(stored.get(1).getExtendedDescription()).isNull();
+        assertThat(stored.get(1).getExtendedDescriptionFetchedAt()).isNull();
+        verify(webGateway, times(1)).readStoreLotExtendedDescription(anyString(), anyLong());
+        verify(marketListingDao, never()).findLatestWithExtendedDescription("BRICKLINK", "3002");
+    }
+
+    @Test
+    void aLotReadBeforeWithTheSameShortDescriptionGetsItsPreviousTextWithoutARead() {
+        properties.getExtendedDescription().setEnabled(true);
+        ItemForSale flagged = flaggedLot(3001, "seller-a", "See extended");
+        when(marketListingDao.findLatestWithExtendedDescription("BRICKLINK", "3001"))
+                .thenReturn(Optional.of(previous("See extended", "Old text", NOW.minusDays(7))));
+
+        List<MarketListing> stored = crawl(flagged);
+
+        assertThat(stored.get(0).getExtendedDescription()).isEqualTo("Old text");
+        // The copy keeps the time the text was really read.
+        assertThat(stored.get(0).getExtendedDescriptionFetchedAt()).isEqualTo(NOW.minusDays(7));
+        verify(webGateway, never()).readStoreLotExtendedDescription(anyString(), anyLong());
+    }
+
+    @Test
+    void aLotWhoseShortDescriptionChangedIsReadAgain() {
+        properties.getExtendedDescription().setEnabled(true);
+        ItemForSale flagged = flaggedLot(3001, "seller-a", "Now with box. See extended");
+        when(marketListingDao.findLatestWithExtendedDescription("BRICKLINK", "3001"))
+                .thenReturn(Optional.of(previous("See extended", "Old text", NOW.minusDays(7))));
+        when(webGateway.readStoreLotExtendedDescription("seller-a", 3001L)).thenReturn(read("New text"));
+
+        List<MarketListing> stored = crawl(flagged);
+
+        assertThat(stored.get(0).getExtendedDescription()).isEqualTo("New text");
+        assertThat(stored.get(0).getExtendedDescriptionFetchedAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    void aTextOlderThanRefreshAfterIsReadAgainAndKeptWhenThatReadFails() {
+        properties.getExtendedDescription().setEnabled(true);
+        properties.getExtendedDescription().setRefreshAfter(Duration.ofDays(30));
+        ItemForSale flagged = flaggedLot(3001, "seller-a", "See extended");
+        when(marketListingDao.findLatestWithExtendedDescription("BRICKLINK", "3001"))
+                .thenReturn(Optional.of(previous("See extended", "Old text", NOW.minusDays(30))));
+        when(webGateway.readStoreLotExtendedDescription("seller-a", 3001L))
+                .thenReturn(new Answer(Kind.FAILED, "UNEXPECTED_PAGE", "Unexpected answer", null));
+
+        List<MarketListing> stored = crawl(flagged);
+
+        verify(webGateway).readStoreLotExtendedDescription("seller-a", 3001L);
+        assertThat(stored.get(0).getExtendedDescription()).isEqualTo("Old text");
+        assertThat(stored.get(0).getExtendedDescriptionFetchedAt()).isEqualTo(NOW.minusDays(30));
+    }
+
+    @Test
+    void withRefreshAfterZeroAnUnchangedLotIsNeverReadTwice() {
+        properties.getExtendedDescription().setEnabled(true);
+        properties.getExtendedDescription().setRefreshAfter(Duration.ZERO);
+        ItemForSale flagged = flaggedLot(3001, "seller-a", "See extended");
+        when(marketListingDao.findLatestWithExtendedDescription("BRICKLINK", "3001"))
+                .thenReturn(Optional.of(previous("See extended", "Old text", NOW.minusYears(2))));
+
+        List<MarketListing> stored = crawl(flagged);
+
+        assertThat(stored.get(0).getExtendedDescription()).isEqualTo("Old text");
+        verify(webGateway, never()).readStoreLotExtendedDescription(anyString(), anyLong());
+    }
+
+    @Test
+    void aFailedReadStoresTheListingWithoutTheTextAndTheCrawlSucceeds() {
+        properties.getExtendedDescription().setEnabled(true);
+        ItemForSale changed = flaggedLot(3001, "seller-a", "Edited. See extended");
+        ItemForSale gone = flaggedLot(3002, "seller-b", "See extended");
+        when(marketListingDao.findLatestWithExtendedDescription("BRICKLINK", "3001"))
+                .thenReturn(Optional.of(previous("See extended", "Old text", NOW.minusDays(7))));
+        when(marketListingDao.findLatestWithExtendedDescription("BRICKLINK", "3002")).thenReturn(Optional.empty());
+        when(webGateway.readStoreLotExtendedDescription("seller-a", 3001L))
+                .thenReturn(new Answer(Kind.FAILED, "UNEXPECTED_PAGE", "Unexpected answer", null));
+        when(webGateway.readStoreLotExtendedDescription("seller-b", 3002L))
+                .thenReturn(new Answer(Kind.REFUSED, "STORE_LOT_NOT_FOUND", "The store has no lot 3002", null));
+        CrawlTarget target = dueTarget(20L, "U", 0);
+        givenClaimed(target);
+        givenResolvedMarketplaceItem("4997");
+        when(ajaxClient.catalogItemsForSaleByInternalItemId(4997, "U", 500)).thenReturn(result(changed, gone));
+
+        BricklinkPricingCrawlResult result = service.runOnce();
+
+        assertThat(result.outcome()).isEqualTo("SUCCESS");
+        assertThat(result.listingsWritten()).isEqualTo(2);
+        assertThat(result.failedFetches()).isZero();
+        assertThat(finishedAttempt().getOutcomeCode()).isEqualTo("SUCCEEDED");
+        ArgumentCaptor<MarketListing> listings = ArgumentCaptor.forClass(MarketListing.class);
+        verify(marketListingDao, times(2)).insert(listings.capture());
+        // The short description changed, so the old text may be wrong: it is not carried over.
+        assertThat(listings.getAllValues()).extracting(MarketListing::getExtendedDescription).containsOnlyNulls();
+        assertThat(listings.getAllValues()).extracting(MarketListing::getExtendedDescriptionFetchedAt).containsOnlyNulls();
+    }
+
+    @Test
+    void aGatewayThatCannotWorkIsAskedOnceAndTheRestOfTheRunReadsNothing() {
+        properties.getExtendedDescription().setEnabled(true);
+        when(marketListingDao.findLatestWithExtendedDescription(eq("BRICKLINK"), anyString())).thenReturn(Optional.empty());
+        when(webGateway.readStoreLotExtendedDescription(anyString(), anyLong()))
+                .thenReturn(new Answer(Kind.CANNOT_WORK, "SESSION_RECOVERING", "The gateway's BrickLink session is RECOVERING", null));
+
+        List<MarketListing> stored = crawl(flaggedLot(3001, "seller-a", "a"), flaggedLot(3002, "seller-b", "b"),
+                flaggedLot(3003, "seller-c", "c"));
+
+        assertThat(stored).hasSize(3).extracting(MarketListing::getExtendedDescription).containsOnlyNulls();
+        verify(webGateway, times(1)).readStoreLotExtendedDescription(anyString(), anyLong());
+    }
+
+    @Test
+    void readingStopsAfterMaxFailuresAndAfterMaxReadsPerRun() {
+        properties.getExtendedDescription().setEnabled(true);
+        properties.getExtendedDescription().setMaxFailuresPerRun(2);
+        when(marketListingDao.findLatestWithExtendedDescription(eq("BRICKLINK"), anyString())).thenReturn(Optional.empty());
+        when(webGateway.readStoreLotExtendedDescription(anyString(), anyLong()))
+                .thenReturn(new Answer(Kind.FAILED, "UNEXPECTED_PAGE", "Unexpected answer", null));
+
+        crawl(flaggedLot(3001, "seller-a", "a"), flaggedLot(3002, "seller-b", "b"), flaggedLot(3003, "seller-c", "c"));
+
+        verify(webGateway, times(2)).readStoreLotExtendedDescription(anyString(), anyLong());
+
+        org.mockito.Mockito.clearInvocations(webGateway, marketListingDao);
+        properties.getExtendedDescription().setMaxFailuresPerRun(3);
+        properties.getExtendedDescription().setMaxReadsPerRun(1);
+        when(webGateway.readStoreLotExtendedDescription(anyString(), anyLong())).thenReturn(read("text"));
+
+        List<MarketListing> stored = crawl(flaggedLot(3001, "seller-a", "a"), flaggedLot(3002, "seller-b", "b"));
+
+        verify(webGateway, times(1)).readStoreLotExtendedDescription(anyString(), anyLong());
+        assertThat(stored).extracting(MarketListing::getExtendedDescription).containsExactly("text", null);
+    }
+
+    @Test
+    void withoutAConfiguredGatewayNothingIsAskedAndTheCrawlSucceeds() {
+        properties.getExtendedDescription().setEnabled(true);
+        webGatewayProperties.setCallerToken("");
+        service = new BricklinkPricingCrawlService(ajaxClient, properties,
+                new PricingCrawlerDaos(canonicalItemDao, marketplaceItemDao, crawlTargetDao, crawlAttemptDao,
+                        marketSnapshotDao, marketListingDao, false),
+                new ObjectMapper(), Optional.empty(), webGatewayProperties);
+        when(marketListingDao.findLatestWithExtendedDescription(eq("BRICKLINK"), anyString())).thenReturn(Optional.empty());
+
+        List<MarketListing> stored = crawl(flaggedLot(3001, "seller-a", "a"));
+
+        assertThat(stored.get(0).getExtendedDescription()).isNull();
+        verify(webGateway, never()).readStoreLotExtendedDescription(anyString(), anyLong());
+    }
+
+    @Test
+    void aLookupThatThrowsDoesNotLoseTheListing() {
+        properties.getExtendedDescription().setEnabled(true);
+        when(marketListingDao.findLatestWithExtendedDescription(eq("BRICKLINK"), anyString()))
+                .thenThrow(new IllegalStateException("no connection"));
+
+        List<MarketListing> stored = crawl(flaggedLot(3001, "seller-a", "a"));
+
+        assertThat(stored).hasSize(1);
+        assertThat(stored.get(0).getExtendedDescription()).isNull();
     }
 
     @Test
@@ -511,6 +706,37 @@ class BricklinkPricingCrawlServiceTest {
         item.setStrItemNo("6390-1");
         item.setStrItemName("Main Street");
         return item;
+    }
+
+    /** Crawls one due Used target whose market is these lots, and returns the listings stored, in order. */
+    private List<MarketListing> crawl(ItemForSale... lots) {
+        CrawlTarget target = dueTarget(20L, "U", 0);
+        givenClaimed(target);
+        givenResolvedMarketplaceItem("4997");
+        when(ajaxClient.catalogItemsForSaleByInternalItemId(4997, "U", 500)).thenReturn(result(lots));
+
+        BricklinkPricingCrawlResult result = service.runOnce();
+
+        assertThat(result.outcome()).isEqualTo("SUCCESS");
+        ArgumentCaptor<MarketListing> listings = ArgumentCaptor.forClass(MarketListing.class);
+        verify(marketListingDao, times(lots.length)).insert(listings.capture());
+        return listings.getAllValues();
+    }
+
+    private ItemForSale flaggedLot(Integer idInv, String seller, String shortDescription) {
+        ItemForSale lot = lot(idInv, seller, "Store of " + seller, "US $35.00", "US $35.00", "U", "B");
+        lot.setStrDesc(shortDescription);
+        lot.setHasExtendedDescription(1);
+        return lot;
+    }
+
+    private static Answer read(String text) {
+        return new Answer(Kind.STORED, null, null, text);
+    }
+
+    private static MarketListing previous(String shortDescription, String extendedDescription, ZonedDateTime fetchedAt) {
+        return MarketListing.builder().marketListingId(77L).description(shortDescription)
+                .extendedDescription(extendedDescription).extendedDescriptionFetchedAt(fetchedAt).build();
     }
 
     private CatalogItemsForSaleResult result(ItemForSale... lots) {
